@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=Civ Zero
+Exec=/usr/share/APPLaunch/bin/civ-zero
+Terminal=false
+Icon=share/images/civ-zero.png
+Type=Application

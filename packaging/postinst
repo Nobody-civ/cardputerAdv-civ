@@ -1,0 +1,8 @@
+#!/bin/sh
+# Lets civ-zero use raw Bluetooth LE without running as root (see README "Radio layer").
+set -e
+BIN=/usr/share/APPLaunch/bin/civ-zero
+if [ -x "$BIN" ] && command -v setcap >/dev/null 2>&1; then
+  setcap cap_net_raw,cap_net_admin+eip "$BIN" || echo "civ-zero: could not set Bluetooth capabilities; Bluetooth will be unavailable"
+fi
+exit 0

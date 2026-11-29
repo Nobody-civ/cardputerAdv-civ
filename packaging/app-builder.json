@@ -1,0 +1,37 @@
+{
+  "package_name": "civ-zero",
+  "version": "0.1.0",
+  "app_name": "Civ Zero",
+  "bin_name": "civ-zero",
+  "description": "An autonomous civilization that grows from the Stone Age and meets other CardputerZeros over LoRa and Bluetooth",
+  "store": {
+    "summary": "Grow a civilization from the Stone Age to the brink of the Singularity - and meet your neighbours' civilizations over the air",
+    "description": "Each CardputerZero runs its own civilization: a small tribe that learns, grows and advances through 12 eras to a pre-singularity age, deciding for itself and getting wiser with every era. Devices that come within radio range discover each other (alert plus the stranger's stats), trade resources, and civilizations that meet often form alliances that speed both along. Rarely, a greedy civilization turns warlike and raids the others. Alerts are sound-only. Uses Bluetooth LE on every device; adds LoRa automatically when the M5Stack Cap LoRa-1262 is fitted.",
+    "categories": [
+      "Games",
+      "Radio & Comms"
+    ],
+    "screenshots": [
+      "packaging/screenshots/01-civilization.png",
+      "packaging/screenshots/02-neighbors.png",
+      "packaging/screenshots/03-log.png",
+      "packaging/screenshots/05-alert.png"
+    ],
+    "icon": "packaging/icon.png",
+    "license": "TODO-choose-a-licence",
+    "source_repo": "TODO-your-repo-url",
+    "author": {
+      "github": "TODO-your-github-name",
+      "display_name": "TODO-your-name"
+    },
+    "permissions": {
+      "camera": false,
+      "microphone": false,
+      "imu": false,
+      "network": false,
+      "additional_hardware": true,
+      "background_service": false,
+      "external_display": false
+    }
+  }
+}

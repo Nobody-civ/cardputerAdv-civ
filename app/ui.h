@@ -1,0 +1,92 @@
+// Screens and key handling for the CardputerZero (320x170). Pure logic + drawing into a Canvas:
+// no framebuffer, no evdev, no sound here, so it is fully testable on any machine.
+#pragma once
+#include <deque>
+#include <string>
+#include "../core/engine.h"
+#include "gfx.h"
+
+namespace cz {
+
+enum class Key : uint8_t { None, Left, Right, Up, Down, Enter, Esc, Tab, N1, N2, N3, N4, M, Q, Backspace, R, N, K };
+// One key press from any platform: `key` drives navigation, `ch` is the printable character typed (0 if none), used while naming.
+struct KeyEvent { Key key = Key::None; char ch = 0; };
+enum class UiAction : uint8_t { None, Quit };
+
+struct RadioInfo {
+  std::string status = "No radio";   // from RadioManager::status()
+  bool lora = false, ble = false;
+  uint32_t droppedFrames = 0;
+  bool gpsAlive = false;             // any NMEA text received recently
+  bool gpsFix = false;
+  double lat = 0, lon = 0;
+  int sats = 0;
+  std::string note;                  // e.g. "LoRa: no unit detected"
+};
+
+struct UiSettings {
+  bool sound = true;
+  int volume = 2;                    // 0..3
+};
+
+class Ui {
+ public:
+  explicit Ui(Engine& e) : e_(e) {}
+  UiSettings settings;
+  int tab = 0;                       // 0 Civ, 1 Peers, 2 Log, 3 Radio
+
+  UiAction handleKey(Key k);
+  // Text entry (naming). While textMode() is true the platform should send typed characters through handleChar()
+  // instead of mapping letters to navigation keys; Enter / Esc / Backspace / Tab still arrive through handleKey().
+  void handleChar(char ch);
+  bool textMode() const { return mode_ == Mode::Name || mode_ == Mode::Code; }
+  void promptName(bool newGame, bool mandatory = false);   // open the naming screen. newGame = start over with that name
+  bool takeSaveRequest() { bool r = saveReq_; saveReq_ = false; return r; }   // true once after a rename/reset: save now
+  const std::string& nameBuffer() const { return nameBuf_; }
+  const std::string& nameSuggestion() const { return suggestion_; }
+  bool confirmingReset() const { return mode_ == Mode::ConfirmReset; }
+  bool enteringCode() const { return mode_ == Mode::Code; }
+  const std::string& codeBuffer() const { return codeBuf_; }
+  const std::string& codeMessage() const { return codeMsg_; }
+  void toast(EventKind kind, const std::string& text, uint32_t nowMs);   // banner for an alert
+  void render(Canvas& c, uint32_t nowMs, uint32_t nowS, const RadioInfo& radio);
+  bool confirmingQuit() const { return confirmQuit_; }
+  int selectedPeer() const { return peerSel_; }
+  int logScroll() const { return logScroll_; }
+
+  static std::string fmtNum(double v);                 // 1234 -> "1.2k", 2500000 -> "2.5M"
+  static std::string fmtAgo(uint32_t seconds);         // "now", "5m", "3h", "2d"
+  static std::vector<std::string> wrap(const std::string& s, size_t cols);
+
+ private:
+  struct Toast { EventKind kind; std::string text; uint32_t untilMs; };
+  void drawHeader(Canvas& c, const RadioInfo& r);
+  void drawTabs(Canvas& c, const RadioInfo& r);
+  void drawCiv(Canvas& c, uint32_t nowMs);
+  void drawPeers(Canvas& c, uint32_t nowS);
+  void drawLog(Canvas& c);
+  void drawRadio(Canvas& c, const RadioInfo& r);
+  void drawToast(Canvas& c, uint32_t nowMs);
+  void drawQuit(Canvas& c);
+  void drawReset(Canvas& c);
+  void drawName(Canvas& c, uint32_t nowMs);
+  void drawCode(Canvas& c, uint32_t nowMs);
+  UiAction handleCodeKey(Key k);
+  void newSuggestion();
+  UiAction handleNameKey(Key k);
+  void commitName();
+
+  Engine& e_;
+  std::deque<Toast> toasts_;
+  enum class Mode : uint8_t { Normal, ConfirmReset, Name, Code };
+  Mode mode_ = Mode::Normal;
+  std::string nameBuf_, suggestion_, codeBuf_, codeMsg_;
+  bool codeOk_ = false;
+  uint32_t nowS_ = 0;
+  bool nameNewGame_ = false, nameMandatory_ = false, saveReq_ = false;
+  uint32_t suggestN_ = 0;
+  bool confirmQuit_ = false;
+  int peerSel_ = 0, logScroll_ = 0;
+};
+
+}  // namespace cz
