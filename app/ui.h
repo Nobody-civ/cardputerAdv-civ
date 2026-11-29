@@ -22,6 +22,7 @@ struct RadioInfo {
   double lat = 0, lon = 0;
   int sats = 0;
   std::string note;                  // e.g. "LoRa: no unit detected"
+  int batteryPct = -1;               // 0-100%, or -1 if unknown
 };
 
 struct UiSettings {

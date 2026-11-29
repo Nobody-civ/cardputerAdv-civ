@@ -152,10 +152,25 @@ void Ui::toast(EventKind kind, const std::string& text, uint32_t nowMs) {
 void Ui::drawHeader(Canvas& c, const RadioInfo& r) {
   c.rect(0, 0, c.w(), 15, col::panel);
   c.hline(0, 15, c.w(), col::line);
-  c.text(4, 1, Canvas::fit(e_.civ.name, c.w() / 2 - 10), col::text);
+  // Left: civ name
+  c.text(4, 1, Canvas::fit(e_.civ.name, c.w() / 3 - 6), col::text);
+  // Center: battery status
+  std::string battStr;
+  uint16_t battCol = col::text;
+  if (r.batteryPct >= 0) {
+    battStr = "Bat:" + std::to_string(r.batteryPct) + "%";
+    if (r.batteryPct <= 20) battCol = col::bad;
+    else if (r.batteryPct <= 50) battCol = col::warn;
+    else battCol = col::good;
+  } else {
+    battStr = "Bat:?";
+    battCol = col::dim;
+  }
+  c.text(c.w() / 3, 1, battStr, battCol);
+  // Right: radio status
   std::string right = r.status;
   uint16_t rc = (r.lora || r.ble) ? col::good : col::bad;
-  c.textRight(c.w() - 4, 1, right, rc);
+  c.textRight(c.w() - 4, 1, Canvas::fit(right, c.w() / 3 - 6), rc);
 }
 
 void Ui::drawTabs(Canvas& c, const RadioInfo&) {

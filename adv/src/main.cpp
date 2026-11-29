@@ -297,6 +297,11 @@ void loop() {
     RadioInfo ri;
     ri.status = g_mgr->status(); ri.lora = g_mgr->active(RadioKind::Lora); ri.ble = g_mgr->active(RadioKind::Ble);
     ri.droppedFrames = g_mgr->dropped();
+    // Read battery level
+    try {
+      int pct = M5Cardputer.Power.getBatteryLevel();
+      if (pct >= 0 && pct <= 100) ri.batteryPct = pct;
+    } catch (...) {}
     ri.gpsAlive = now - g_gpsLastByte < 5000 && g_gpsLastByte != 0;
     ri.gpsFix = ri.gpsAlive && g_gps.fix().valid; ri.lat = g_gps.fix().lat; ri.lon = g_gps.fix().lon; ri.sats = g_gps.fix().sats;
     if (!ri.ble && !g_ble->lastError().empty()) ri.note = "Bluetooth: " + g_ble->lastError();
