@@ -142,57 +142,6 @@ Details: anti-flap (LoRa must probe present twice in a row), exponential backoff
 * The Bluetooth backend (`HciSocketTransport`) is **untested on real hardware**; everything above it is tested against a simulated HCI controller that enforces HCI rules (reset first, one outstanding command, LE-meta event mask). Raw HCI needs root, the adapter down, and `bluetoothd` stopped.
 * Tests: `make test` (core 1429 checks + radio 816 checks).
 
-## Updating the app later (owner only)
-
-There are two channels, and they do different jobs.
-
-### 1. Store release — code, new eras/techs, protocol or UI changes
-Publish a new version with M5's `czdev` tool, logged in with *your* GitHub account:
-
-    ./czdev login
-    ./czdev bump   --deb build/<app>_<version>_arm64.deb     # check the next version number
-    ./czdev publish ...                                      # forks the packages repo and opens a PR; CI validates it
-
-Honest limits: the store's CI runs "maintainer/ownership and version checks", but its public docs do not say how ownership
-is decided, so **I can't promise the store alone stops someone else publishing under your package name**. Protect your
-GitHub account (2FA), claim the package name early, and treat signed packs (below) as the channel that is cryptographically
-yours. Devices update through the on-device App Store when a new version is published.
-
-### 2. Signed update packs — balance and pacing, no store review
-A pack retunes the knobs listed by `python3 tools/czsign.py knobs` (research speed, cost curves, growth, raid loot,
-event odds, upkeep, ...). It is accepted **only** if signed by your private key.
-
-One-time setup, on your own computer:
-
-    pip install cryptography
-    python3 tools/czsign.py keygen            # writes czupdate.key (mode 600) and prints your public key
-    # paste the printed public key into core/update_key.h, rebuild, publish the app
-    # BACK UP czupdate.key somewhere safe and private. Never commit it, never upload it.
-
-Until a key is pasted in, update packs are **disabled** (all-zero key), so a fresh checkout is safe.
-
-Each update:
-
-    echo '{"message":"Slower late game","set":{"SCI_RATE":0.01,"TECH_COST_LATE_GROWTH":1.45}}' > spec.json
-    python3 tools/czsign.py sign spec.json --version 2 --out update.czpack
-    python3 tools/czsign.py show update.czpack --pubkey <your public key hex>   # optional check
-
-Get `update.czpack` onto devices however suits you (host it for the app to download, or copy it into the app's data folder),
-then the app calls `e.installUpdateFile(inboxPath, dataDir + "/update.czpack")`. It is kept on disk and re-applied at
-every start with `e.loadStoredUpdate(...)`. (Downloading is up to the daemon; the core only verifies and applies.)
-
-Rules the device enforces:
-* Valid Ed25519 signature from your key, checked **before** anything inside the pack is read.
-* `version` must be higher than the last installed pack (replays are refused, and the counter survives restarts).
-* Every value must be inside its hard bounds, else the **whole** pack is rejected and nothing changes.
-* A pack is a complete snapshot: knobs it doesn't list go back to their defaults. Publish a pack with an empty `set` to undo everything.
-* Unknown knob ids are ignored, so a newer pack still works on an older app.
-
-What packs **cannot** do: change tech effects/names, add eras, change the radio protocol or the UI. Those need a store release.
-
-If the key leaks, anyone could push (bounded) balance changes to every device; the fix is a new app release with a new key.
-If you lose the key, you can never sign another pack; same fix. Neither can be revoked remotely.
-
 ## Compatibility notes
 
 * **Radio protocol v2.** Devices speaking a different `PROTO_VERSION` silently ignore each other, so bumping it splits the player base. Keep it stable; add fields only with a plan for old devices.
