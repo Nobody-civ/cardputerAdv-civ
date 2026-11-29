@@ -1,24 +1,63 @@
-# Cardputer Civ — simulation core
+# Cardputer Civ — Civilization Simulation Game
 
-Headless, dependency-free C++17 core for an autonomous civilization game on the
-M5Stack CardputerZero (Linux / Raspberry Pi CM0). No UI, no radio driver, no
-clock inside: you drive it, so it runs identically on a PC (tests, demo) and on
-the device.
+An autonomous civilization game for the M5Stack Cardputer-Adv (ESP32-S3). Your people progress through 12 eras from the Stone Age to the Pre-Singularity, meeting other civilizations via LoRa and Bluetooth radio.
+
+## Quick Start: Flash Pre-Built Firmware
+
+The easiest way to get started is flashing our pre-built firmware:
+
+### Using M5Burner (Recommended)
+
+1. Download [M5Burner](https://docs.m5stack.com/en/maker/tools/m5burner) from M5Stack's website
+2. Plug your Cardputer-Adv into USB (hold **G0** button if no serial port appears)
+3. In M5Burner, add these three files with their addresses:
+   - `adv/dist/bootloader.bin` → address `0x0000`
+   - `adv/dist/partitions.bin` → address `0x8000`
+   - `adv/dist/firmware.bin` → address `0x10000`
+4. Press **Start** to flash
+
+### Using esptool (Command Line)
+
+```bash
+esptool.py --chip esp32s3 --baud 1500000 write_flash \
+  0x0 adv/dist/bootloader.bin \
+  0x8000 adv/dist/partitions.bin \
+  0x10000 adv/dist/firmware.bin
+```
+
+### After Flashing
+
+- The game starts and asks you to name your people
+- **Keys:** Z/C = left/right, F/X = up/down, Space/Enter = select, ` or Del = back
+- **Screen 4 (Radio):** N = rename, R = reset, K = redeem code
+- Saves persist across power cycles in LittleFS
+
+## Build from Source
+
+To build the firmware yourself:
+
+1. Install [PlatformIO](https://platformio.org/install) (`pip install platformio`)
+2. From the `adv/` folder: `pio run -t upload`
+3. Monitor serial output: `pio device monitor`
+
+## Simulation Core
+
+The headless, dependency-free C++17 core runs identically on PC (tests, demo) and on the device:
 
     make test     # 1429 checks
-    make e2e      # Python signs an update pack, the shipping C++ verifier checks it (needs: pip install cryptography)
+    make e2e      # Python signs an update pack, the shipping C++ verifier checks it
     make demo     # 5 civilizations on a fake radio: ./build/sim_demo [days] [seed] [-v]
 
-## Using it
+### Using the Core Library
 
     cz::Engine e(seed);                 // new civilization   (or e.loadFile(path))
-    e.loadStoredUpdate(dataDir + "/update.czpack");   // startup, before the first tick (see "Updating the app")
-    e.log.sink = &mySink;               // IAlertSink: play a tone per EventKind (sound only, no vibration)
+    e.loadStoredUpdate(dataDir + "/update.czpack");   // startup, before first tick
+    e.log.sink = &mySink;               // IAlertSink: play a tone per EventKind
     // every secondsPerTick (default 60):  e.tick();
     // every ~1 s:                         e.poll(unixSeconds);  for (auto& f : e.takeOutbox()) radio.send(f);
     // on receive (LoRa / BLE / ...):      e.onPacket(bytes, len, unixSeconds);
     // every few minutes + on exit:        e.saveFile(path);     // atomic
-    // on start after downtime:            e.catchUp(secondsAway, secondsPerTick);   // alerts muted, capped at 1440 turns
+    // on start after downtime:            e.catchUp(secondsAway, secondsPerTick);
 
 The UI reads `e.civ` (stats), `e.dip.peers` (discovered civs), `e.log.events` (history) directly.
 
