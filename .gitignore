@@ -1,7 +1,7 @@
 # Build artifacts
 adv/.pio/
 adv/build/
-*.bin
+adv/src/*.o
 *.elf
 *.hex
 
