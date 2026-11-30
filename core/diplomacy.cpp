@@ -140,6 +140,22 @@ void Diplomacy::onPacket(const uint8_t* d, size_t n, uint32_t nowS) {
       if (p && p->allied) { p->allied = false; p->relation = 0; log_.emitf(EventKind::Info, "%s ended your alliance", p->name.c_str()); }
       break;
     }
+    case PKT_CHAT: {
+      // Payload: [sender name (12 bytes)][message text]
+      if (f.payload.size() >= 13) {
+        ByteReader r(f.payload.data(), f.payload.size());
+        std::string sender = cleanName(r.fixedStr(12));
+        std::string msg;
+        while (r.remaining()) {
+          char c = r.u8();
+          if (c >= 32 && c < 127) msg += c;  // printable ASCII only
+        }
+        if (!sender.empty() && !msg.empty()) {
+          log_.emitf(EventKind::Info, "[Chat] %s: %s", sender.c_str(), msg.c_str());
+        }
+      }
+      break;
+    }
   }
 }
 

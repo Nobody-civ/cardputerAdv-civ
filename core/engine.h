@@ -50,6 +50,9 @@ class Engine {
   void poll(uint32_t nowS);                      // diplomacy housekeeping (call ~1/s)
   void onPacket(const uint8_t* d, size_t n, uint32_t nowS);
   std::vector<std::vector<uint8_t>> takeOutbox();
+  
+  // Send a chat message to all nearby civilizations
+  void sendChat(const std::string& msg);
 
   // Run missed turns after the device was off. Alerts are muted (events still logged).
   uint32_t catchUp(uint32_t elapsedS, uint32_t secondsPerTick, uint32_t maxTicks = 1440);

@@ -16,6 +16,7 @@
 #include "../../radio/sx1262.h"
 #include "adv_ble.h"
 #include "adv_bus.h"
+#include "ota/ota_update.h"
 
 using namespace cz;
 
@@ -52,45 +53,61 @@ uint32_t readU32(const char* path) {
 }
 void writeU32(const char* path, uint32_t v) { FILE* f = fopen(path, "w"); if (!f) return; fprintf(f, "%lu\n", static_cast<unsigned long>(v)); fclose(f); }
 
+// WiFi credentials storage
+constexpr const char* kWifiSsidPath = "/littlefs/wifi_ssid.txt";
+constexpr const char* kWifiPassPath = "/littlefs/wifi_pass.txt";
+
 // ---- keyboard: F up, X down, Z left, C right (same as the Zero); also the printed arrow keys ; . , /
 // Every press becomes a KeyEvent: the key for navigation, plus the typed character for the naming screen.
+// Map a key character to its navigation equivalent
+static Key mapNavKey(char c) {
+  switch (c) {
+    case 'z': case 'Z': case ',': return Key::Left;
+    case 'c': case 'C': case '/': return Key::Right;
+    case 'f': case 'F': case ';': return Key::Up;
+    case 'x': case 'X': case '.': return Key::Down;
+    case ' ': return Key::Enter;
+    case '`': return Key::Esc;
+    case '1': return Key::N1;
+    case '2': return Key::N2;
+    case '3': return Key::N3;
+    case '4': return Key::N4;
+    case 'm': case 'M': return Key::M;
+    case 'q': case 'Q': return Key::Q;
+    case 'r': case 'R': return Key::R;
+    case 'n': case 'N': return Key::N;
+    case 'k': case 'K': return Key::K;
+    case 'v': case 'V': return Key::V;
+    case 'u': case 'U': return Key::U;
+    case 'w': case 'W': return Key::W;
+    default: return Key::None;
+  }
+}
+
 void collectKeys(std::vector<KeyEvent>& out, bool typing) {
   M5Cardputer.update();
   if (!M5Cardputer.Keyboard.isChange()) return;
   auto st = M5Cardputer.Keyboard.keysState();
-  if (typing) {                                      // naming: letters are text, not navigation
-    for (char c : st.word) out.push_back({Key::None, c});
-    if (st.enter) out.push_back({Key::Enter, 0});
-    if (st.del) out.push_back({Key::Backspace, 0});
-    if (st.tab) out.push_back({Key::Tab, 0});
-    for (char c : st.word) if (c == '`') out.push_back({Key::Esc, 0});   // ` is the Esc key
-    return;
+  
+  // Handle special keys first (same for both modes)
+  if (st.enter) out.push_back({Key::Enter, 0});
+  if (st.del) {
+    if (typing) out.push_back({Key::Backspace, 0});
+    else out.push_back({Key::Esc, 0});
   }
-  std::vector<Key> keys;
+  if (st.tab) out.push_back({Key::Tab, 0});
+  
+  // Handle typed characters from word buffer
   for (char c : st.word) {
-    switch (c) {
-      case 'z': case 'Z': case ',': keys.push_back(Key::Left); break;
-      case 'c': case 'C': case '/': keys.push_back(Key::Right); break;
-      case 'f': case 'F': case ';': keys.push_back(Key::Up); break;
-      case 'x': case 'X': case '.': keys.push_back(Key::Down); break;
-      case ' ': keys.push_back(Key::Enter); break;
-      case '`': keys.push_back(Key::Esc); break;
-      case '1': keys.push_back(Key::N1); break;
-      case '2': keys.push_back(Key::N2); break;
-      case '3': keys.push_back(Key::N3); break;
-      case '4': keys.push_back(Key::N4); break;
-      case 'm': case 'M': keys.push_back(Key::M); break;
-      case 'q': case 'Q': keys.push_back(Key::Q); break;
-      case 'r': case 'R': keys.push_back(Key::R); break;
-      case 'n': case 'N': keys.push_back(Key::N); break;
-      case 'k': case 'K': keys.push_back(Key::K); break;
-      default: break;
+    if (typing) {
+      // In typing mode, all printable chars go to text input
+      if (c >= ' ' && c <= '~') out.push_back({Key::None, c});
+    } else {
+      // In navigation mode, map specific keys
+      Key k = mapNavKey(c);
+      if (k != Key::None) out.push_back({k, 0});
     }
   }
-  if (st.enter) keys.push_back(Key::Enter);
-  if (st.del) keys.push_back(Key::Esc);
-  if (st.tab) keys.push_back(Key::Tab);
-  for (Key k : keys) out.push_back({k, 0});
 }
 
 // ---- sound: synthesized tones, double-buffered because the speaker reads the buffer after playRaw returns
@@ -125,9 +142,27 @@ static std::unique_ptr<NimBleRadio> g_ble;
 static std::unique_ptr<RadioManager> g_mgr;
 static NmeaParser g_gps;
 static uint32_t g_gpsLastByte = 0;
+static OtaUpdater g_ota;
 static uint32_t g_tickAcc = 0, g_lastMs = 0, g_lastPoll = 0, g_lastDraw = 0, g_lastSave = 0;
 static bool g_fsOk = false;
 static std::string g_note;
+
+void saveWifiCredentials(const std::string& ssid, const std::string& pass) {
+  if (!g_fsOk) return;
+  FILE* f = fopen(kWifiSsidPath, "w");
+  if (f) { fprintf(f, "%s\n", ssid.c_str()); fclose(f); }
+  f = fopen(kWifiPassPath, "w");
+  if (f) { fprintf(f, "%s\n", pass.c_str()); fclose(f); }
+}
+
+void loadWifiCredentials(std::string& ssid, std::string& pass) {
+  ssid.clear(); pass.clear();
+  if (!g_fsOk) return;
+  FILE* f = fopen(kWifiSsidPath, "r");
+  if (f) { char buf[64]; if (fgets(buf, sizeof buf, f)) { buf[strcspn(buf, "\n")] = 0; ssid = buf; } fclose(f); }
+  f = fopen(kWifiPassPath, "r");
+  if (f) { char buf[64]; if (fgets(buf, sizeof buf, f)) { buf[strcspn(buf, "\n")] = 0; pass = buf; } fclose(f); }
+}
 
 // Radio task runs on core 1 to avoid blocking the game loop
 void radioTask(void* params) {
@@ -153,6 +188,10 @@ void setup() {
   M5Cardputer.Display.setRotation(0);
   M5Cardputer.Display.setSwapBytes(true);
   M5Cardputer.Display.fillScreen(0);
+  
+  // Initialize LED pin (GPIO 10)
+  pinMode(10, OUTPUT);
+  digitalWrite(10, HIGH);
   M5Cardputer.Display.setTextColor(0xFFFF);
   M5Cardputer.Display.drawString("Civilization", 8, 8);
   g_canvas.reset(new Canvas(kScreenW, kScreenH));
@@ -243,6 +282,39 @@ void setup() {
 }
 
 static uint32_t lastUpdateMs = 0;
+static bool g_ledDirty = true;
+
+// Update LED based on game state and radio status (using GPIO pin 10)
+void updateLed(const RadioInfo& ri) {
+  static uint32_t lastBlinkMs = 0;
+  static bool ledState = false;
+  
+  // Check for recent danger events in alerts queue
+  bool hasDanger = false;
+  for (const Event& e : g_alerts.q) {
+    if (e.kind == EventKind::Danger) { hasDanger = true; break; }
+  }
+  
+  uint32_t now = millis();
+  if (hasDanger) {
+    // Fast blink for danger
+    if (now - lastBlinkMs > 150) {
+      ledState = !ledState;
+      digitalWrite(10, ledState);
+      lastBlinkMs = now;
+    }
+  } else if (ri.lora || ri.ble) {
+    // Slow blink when radio is active
+    if (now - lastBlinkMs > 500) {
+      ledState = !ledState;
+      digitalWrite(10, ledState);
+      lastBlinkMs = now;
+    }
+  } else {
+    // Solid on for normal operation
+    digitalWrite(10, HIGH);
+  }
+}
 
 void loop() {
   uint32_t now = millis(), wall = wallSeconds();
@@ -270,6 +342,11 @@ void loop() {
     g_ui->toast(e.kind, e.text, now);
     if (g_ui->settings.sound) playAlert(e.kind, g_ui->settings.volume);
   }
+  // Update LED based on alerts and radio status
+  RadioInfo ledRi;
+  ledRi.lora = g_mgr->active(RadioKind::Lora);
+  ledRi.ble = g_mgr->active(RadioKind::Ble);
+  updateLed(ledRi);
   g_alerts.q.clear();
 
   std::vector<KeyEvent> keys;
@@ -281,6 +358,48 @@ void loop() {
     else g_dirty = true;
   }
   if (g_ui->takeSaveRequest() && g_fsOk) { g_eng->saveFile(kSavePath); writeU32(kClockPath, wallSeconds()); g_alerts.q.clear(); }
+  // Handle chat send request
+  if (g_ui->takeChatSendRequest()) {
+    std::string msg = g_ui->chatBuffer();
+    if (!msg.empty()) {
+      g_eng->sendChat(msg);
+      g_ui->toast(EventKind::Info, "Message sent", now);
+    }
+  }
+  // Handle OTA update trigger
+  static bool otaInProgress = false;
+  if (!otaInProgress && g_ui->takeOtaUpdateRequest()) {
+    std::string ssid, pass;
+    loadWifiCredentials(ssid, pass);
+    
+    if (ssid.empty()) {
+      g_ui->toast(EventKind::Danger, "No WiFi SSID configured", now);
+    } else {
+      OtaConfig config;
+      config.ssid = String(ssid.c_str());
+      config.password = String(pass.c_str());
+      g_ota.setConfig(config);
+      
+      otaInProgress = true;
+      M5Cardputer.Display.fillScreen(0);
+      M5Cardputer.Display.drawString("Checking for updates...", 8, 8);
+      
+      if (g_ota.startUpdate()) {
+        // If we get here, update failed
+        String errMsg = "Update failed: " + g_ota.getError();
+        M5Cardputer.Display.drawString(errMsg, 8, 24);
+        g_ui->toast(EventKind::Danger, errMsg.c_str(), now);
+      } else {
+        // No update available or already up to date
+        std::string msg = "Already up to date";
+        M5Cardputer.Display.drawString(msg.c_str(), 8, 24);
+        g_ui->toast(EventKind::Info, msg, now);
+      }
+      otaInProgress = false;
+      g_dirty = true;
+    }
+  }
+  
   if (quit) {                                              // there is no "exit" on a microcontroller: save, blank, and sleep until a key
     if (g_fsOk) { g_eng->saveFile(kSavePath); writeU32(kClockPath, wallSeconds()); }
     M5Cardputer.Display.fillScreen(0);
@@ -311,6 +430,10 @@ void loop() {
     present(*g_canvas);
   }
 
-  if (now - g_lastSave >= 60000 && g_fsOk) { g_eng->saveFile(kSavePath); writeU32(kClockPath, wall); g_lastSave = now; }
+  if (now - g_lastSave >= 60000 && g_fsOk) {
+    g_eng->saveFile(kSavePath);
+    writeU32(kClockPath, wall);
+    g_lastSave = now;
+  }
   delay(50);  // Reduced loop frequency to lower CPU load and improve responsiveness
 }

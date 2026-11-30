@@ -64,6 +64,14 @@ void Ui::commitName() {
 }
 
 void Ui::handleChar(char ch) {
+  if (mode_ == Mode::WifiSsid || mode_ == Mode::WifiPass) {
+    // Allow printable ASCII for WiFi credentials
+    if (ch >= ' ' && ch <= '~') {
+      if (mode_ == Mode::WifiSsid && wifiSsidBuf_.size() < 32) wifiSsidBuf_ += ch;
+      else if (mode_ == Mode::WifiPass && wifiPassBuf_.size() < 64) wifiPassBuf_ += ch;
+    }
+    return;
+  }
   if (mode_ == Mode::Code) {
     bool ok = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '-';
     if (ok && codeBuf_.size() < 64) { codeBuf_ += static_cast<char>(ch >= 'a' && ch <= 'z' ? ch - 32 : ch); codeMsg_.clear(); }
@@ -107,6 +115,37 @@ UiAction Ui::handleKey(Key k) {
   if (k == Key::None) return UiAction::None;
   if (mode_ == Mode::Name) return handleNameKey(k);
   if (mode_ == Mode::Code) return handleCodeKey(k);
+  if (mode_ == Mode::Chat) return handleChatKey(k);
+  if (mode_ == Mode::WifiSsid || mode_ == Mode::WifiPass) {
+    switch (k) {
+      case Key::Enter:
+        // Save the credential and move to next step
+        if (mode_ == Mode::WifiSsid) {
+          settings.wifiSsid = wifiSsidBuf_;
+          toast(EventKind::Info, "SSID saved", 0);
+          promptWifiPass();
+        } else {
+          settings.wifiPassword = wifiPassBuf_;
+          mode_ = Mode::Normal;
+          std::string msg = "WiFi setup complete: " + settings.wifiSsid;
+          toast(EventKind::Info, msg, 0);
+        }
+        break;
+      case Key::Esc:
+        if (mode_ == Mode::WifiSsid) {
+          promptWifiPass();
+        } else {
+          mode_ = Mode::Normal;
+        }
+        break;
+      case Key::Backspace:
+        if (mode_ == Mode::WifiSsid && !wifiSsidBuf_.empty()) wifiSsidBuf_.pop_back();
+        else if (mode_ == Mode::WifiPass && !wifiPassBuf_.empty()) wifiPassBuf_.pop_back();
+        break;
+      default: break;
+    }
+    return UiAction::None;
+  }
   if (mode_ == Mode::ConfirmReset) {
     if (k == Key::Enter) promptName(true); else mode_ = Mode::Normal;
     return UiAction::None;
@@ -121,22 +160,64 @@ UiAction Ui::handleKey(Key k) {
     case Key::N: if (tab == 3) promptName(false); break;
     case Key::R: if (tab == 3) mode_ = Mode::ConfirmReset; break;
     case Key::K: if (tab == 3) { mode_ = Mode::Code; codeBuf_.clear(); codeMsg_.clear(); } break;
-    case Key::Left: tab = (tab + 3) % 4; break;
-    case Key::Right: case Key::Tab: tab = (tab + 1) % 4; break;
+    case Key::V: if (tab == 3) promptChat(); break;
+    case Key::U: if (tab == 5) { settingsMenuIdx_ = 5; } else { triggerOtaUpdate(); } break;
+    case Key::W: if (tab == 5) { settingsMenuIdx_ = 3; } else { promptWifiSsid(); } break;
+    case Key::M: settings.sound = !settings.sound; break;
+    case Key::Tab: tab = (tab + 1) % 6; break;
     case Key::N1: tab = 0; break;
     case Key::N2: tab = 1; break;
     case Key::N3: tab = 2; break;
     case Key::N4: tab = 3; break;
-    case Key::M: settings.sound = !settings.sound; break;
     case Key::Up:
       if (tab == 1) peerSel_ = std::max(0, peerSel_ - 1);
       else if (tab == 2) logScroll_ = std::max(0, logScroll_ - 1);
-      else if (tab == 3) settings.volume = std::min(3, settings.volume + 1);
+      else if (tab == 5) settingsMenuIdx_ = std::max(0, settingsMenuIdx_ - 1);
       break;
     case Key::Down:
       if (tab == 1) peerSel_ = std::min(std::max(0, static_cast<int>(e_.dip.peers.size()) - 1), peerSel_ + 1);
       else if (tab == 2) logScroll_ = std::min(std::max(0, static_cast<int>(e_.log.events.size()) - 1), logScroll_ + 1);
-      else if (tab == 3) settings.volume = std::max(0, settings.volume - 1);
+      else if (tab == 5) settingsMenuIdx_ = std::min(5, settingsMenuIdx_ + 1);
+      break;
+    case Key::Enter:
+      if (tab == 5) {
+        switch (settingsMenuIdx_) {
+          case 0: // Sound toggle
+            settings.sound = !settings.sound;
+            toast(EventKind::Info, "Sound " + std::string(settings.sound ? "on" : "off"), 0);
+            break;
+          case 1: // Volume (use left/right to adjust)
+            break;
+          case 2: // WiFi SSID display
+            break;
+          case 3: // Set WiFi
+            promptWifiSsid();
+            break;
+          case 4: // Auto-update toggle
+            settings.autoUpdate = !settings.autoUpdate;
+            toast(EventKind::Info, "Auto-update " + std::string(settings.autoUpdate ? "on" : "off"), 0);
+            break;
+          case 5: // Check updates
+            triggerOtaUpdate();
+            break;
+        }
+      }
+      break;
+    case Key::Left:
+      if (tab == 5 && settingsMenuIdx_ == 1) {
+        settings.volume = std::max(0, settings.volume - 1);
+        toast(EventKind::Info, "Volume: " + std::to_string(settings.volume), 0);
+      } else {
+        tab = (tab + 5) % 6;
+      }
+      break;
+    case Key::Right:
+      if (tab == 5 && settingsMenuIdx_ == 1) {
+        settings.volume = std::min(3, settings.volume + 1);
+        toast(EventKind::Info, "Volume: " + std::to_string(settings.volume), 0);
+      } else {
+        tab = (tab + 1) % 6;
+      }
       break;
     default: break;
   }
@@ -174,17 +255,46 @@ void Ui::drawHeader(Canvas& c, const RadioInfo& r) {
 }
 
 void Ui::drawTabs(Canvas& c, const RadioInfo&) {
-  static const char* names[] = {"1 Civ", "2 Peers", "3 Log", "4 Radio"};
+  static const char* names[] = {"Civ", "Peers", "Log", "Radio", "Stats", "Set"};
+  int tabCount = 6;
   c.rect(0, c.h() - 14, c.w(), 14, col::panel);
   c.hline(0, c.h() - 14, c.w(), col::line);
-  int x = 4;
-  for (int i = 0; i < 4; i++) {
+  
+  // Calculate widths for all tabs
+  std::vector<int> tabWidths(tabCount);
+  int totalW = 0;
+  for (int i = 0; i < tabCount; i++) {
     std::string n = names[i];
     if (i == 1 && !e_.dip.peers.empty()) n += "(" + std::to_string(e_.dip.peers.size()) + ")";
-    int w = c.textWidth(n) + 10;
-    if (i == tab) c.rect(x - 3, c.h() - 13, w, 13, col::line);
-    c.text(x + 2, c.h() - 13, n, i == tab ? col::accent : col::dim);
-    x += w + 4;
+    tabWidths[i] = c.textWidth(n) + 8;
+    totalW += tabWidths[i] + 2;
+  }
+  totalW -= 2;  // Remove trailing gap
+  
+  // If tabs fit, center them; otherwise scroll to show current tab
+  int x = (c.w() - totalW) / 2;
+  if (x < 0) {
+    // Tabs don't fit - scroll so current tab is visible
+    int currentX = 0;
+    for (int i = 0; i < tab && i < tabCount; i++) {
+      currentX += tabWidths[i] + 2;
+    }
+    x = -(currentX - 1);
+    // Don't scroll past the end
+    int maxX = c.w() - totalW;
+    if (x > maxX) x = maxX;
+  }
+  
+  for (int i = 0; i < tabCount; i++) {
+    std::string n = names[i];
+    if (i == 1 && !e_.dip.peers.empty()) n += "(" + std::to_string(e_.dip.peers.size()) + ")";
+    int w = tabWidths[i];
+    // Only draw tabs that are visible on screen
+    if (x + w > 0 && x < c.w()) {
+      if (i == tab) c.rect(x - 2, c.h() - 13, w, 13, col::line);
+      c.text(x + 1, c.h() - 13, n, i == tab ? col::accent : col::dim);
+    }
+    x += w + 2;
   }
 }
 
@@ -317,10 +427,10 @@ void Ui::drawRadio(Canvas& c, const RadioInfo& r) {
   row("Sound", settings.sound ? std::string("on, volume ") + std::to_string(settings.volume) : "muted", settings.sound ? col::text : col::dim);
   if (e_.upd.version) row("Balance pack", "v" + std::to_string(e_.upd.version), col::text);
   if (!r.note.empty()) { y += 2; size_t n = 0; for (auto& l : wrap(r.note, (c.w() - 16) / 6)) { if (tight && n++ >= 1) break; c.text(8, y, l, col::warn); y += 12; } }
-  if (tight) c.text(6, c.h() - 27, "N name R reset K code M mute Esc quit", col::dim);
+  if (tight) c.text(6, c.h() - 27, "N name R reset K code V chat M mute", col::dim);
   else {
     c.text(8, c.h() - 42, "N rename   R reset   K enter code", col::dim);
-    c.text(8, c.h() - 28, "M mute   F/X volume   Esc quit", col::dim);
+    c.text(8, c.h() - 28, "V chat     M mute   F/X volume", col::dim);
   }
 }
 
@@ -376,6 +486,88 @@ void Ui::drawCode(Canvas& c, uint32_t nowMs) {
   c.text(x, y0 + 63, "Esc = close", col::dim);
 }
 
+void Ui::promptChat() {
+  mode_ = Mode::Chat;
+  chatBuf_.clear();
+}
+
+void Ui::drawChat(Canvas& c, uint32_t nowMs) {
+  const int m = c.w() >= 300 ? 30 : 6, y0 = (c.h() - 82) / 2, x = m + 12, bw = c.w() - 2 * m - 24;
+  c.rect(m, y0, c.w() - 2 * m, 82, col::panel);
+  c.frame(m, y0, c.w() - 2 * m, 82, col::accent);
+  c.text(x, y0 + 6, "Send chat message", col::text, Font::Big);
+  c.rect(x, y0 + 30, bw, 16, col::bg);
+  c.frame(x, y0 + 30, bw, 16, col::line);
+  const int maxc = (bw - 8) / 6;
+  std::string shown = chatBuf_.size() > static_cast<size_t>(maxc) ? ".." + chatBuf_.substr(chatBuf_.size() - (maxc - 2)) : chatBuf_;
+  c.text(x + 4, y0 + 32, shown, col::text);
+  if ((nowMs / 500) % 2 == 0) c.rect(x + 4 + c.textWidth(shown), y0 + 33, 1, 11, col::accent);
+  c.text(x, y0 + 50, "Broadcast to nearby civilizations", col::dim);
+  c.text(x, y0 + 63, "Enter = send    Esc = cancel", col::warn);
+}
+
+void Ui::drawWifiSsid(Canvas& c, uint32_t nowMs) {
+  const int m = c.w() >= 300 ? 30 : 6, y0 = (c.h() - 82) / 2, x = m + 12, bw = c.w() - 2 * m - 24;
+  c.rect(m, y0, c.w() - 2 * m, 82, col::panel);
+  c.frame(m, y0, c.w() - 2 * m, 82, col::accent);
+  c.text(x, y0 + 6, "WiFi Network Name", col::text, Font::Big);
+  c.rect(x, y0 + 30, bw, 16, col::bg);
+  c.frame(x, y0 + 30, bw, 16, col::line);
+  const int maxc = (bw - 8) / 6;
+  std::string shown = wifiSsidBuf_.size() > static_cast<size_t>(maxc) ? ".." + wifiSsidBuf_.substr(wifiSsidBuf_.size() - (maxc - 2)) : wifiSsidBuf_;
+  c.text(x + 4, y0 + 32, shown, col::text);
+  if ((nowMs / 500) % 2 == 0) c.rect(x + 4 + c.textWidth(shown), y0 + 33, 1, 11, col::accent);
+  c.text(x, y0 + 50, "Enter your WiFi network name", col::dim);
+  c.text(x, y0 + 63, "Enter = next    Esc = skip", col::warn);
+}
+
+void Ui::drawWifiPass(Canvas& c, uint32_t nowMs) {
+  const int m = c.w() >= 300 ? 30 : 6, y0 = (c.h() - 82) / 2, x = m + 12, bw = c.w() - 2 * m - 24;
+  c.rect(m, y0, c.w() - 2 * m, 82, col::panel);
+  c.frame(m, y0, c.w() - 2 * m, 82, col::accent);
+  c.text(x, y0 + 6, "WiFi Password", col::text, Font::Big);
+  c.rect(x, y0 + 30, bw, 16, col::bg);
+  c.frame(x, y0 + 30, bw, 16, col::line);
+  const int maxc = (bw - 8) / 6;
+  // Show actual password characters instead of dots
+  std::string shown = wifiPassBuf_;
+  if (shown.size() > static_cast<size_t>(maxc)) shown = ".." + shown.substr(shown.size() - (maxc - 2));
+  c.text(x + 4, y0 + 32, shown, col::text);
+  if ((nowMs / 500) % 2 == 0) c.rect(x + 4 + c.textWidth(shown), y0 + 33, 1, 11, col::accent);
+  c.text(x, y0 + 50, "Enter your WiFi password", col::dim);
+  c.text(x, y0 + 63, "Enter = save    Esc = cancel", col::warn);
+}
+
+UiAction Ui::handleChatKey(Key k) {
+  switch (k) {
+    case Key::Enter:
+      if (!chatBuf_.empty()) {
+        chatSendReq_ = true;
+        mode_ = Mode::Normal;
+      }
+      break;
+    case Key::Esc: case Key::Backspace:
+      if (k == Key::Backspace && !chatBuf_.empty()) chatBuf_.pop_back();
+      else mode_ = Mode::Normal;
+      break;
+  }
+  return UiAction::None;
+}
+
+void Ui::triggerOtaUpdate() {
+  otaUpdateReq_ = true;
+}
+
+void Ui::promptWifiSsid() {
+  mode_ = Mode::WifiSsid;
+  wifiSsidBuf_.clear();
+}
+
+void Ui::promptWifiPass() {
+  mode_ = Mode::WifiPass;
+  wifiPassBuf_.clear();
+}
+
 void Ui::drawQuit(Canvas& c) {
   const int m = c.w() >= 300 ? 30 : 6, y0 = (c.h() - 82) / 2, x = m + 16;
   c.rect(m, y0, c.w() - 2 * m, 82, col::panel);
@@ -386,6 +578,90 @@ void Ui::drawQuit(Canvas& c) {
   c.text(x, y0 + 64, "Enter = quit    other key = stay", col::warn);
 }
 
+void Ui::drawStats(Canvas& c, uint32_t nowS) {
+  const bool tight = c.h() < 150;
+  const int st = tight ? 11 : 13;
+  
+  auto row = [&](const char* k, const std::string& v, uint16_t vc) {
+    static int y = 20;
+    c.text(8, y, k, col::dim);
+    c.text(110, y, Canvas::fit(v, c.w() - 116), vc);
+    y += st;
+  };
+  
+  // Reset y position
+  int y = 20;
+  auto rowReset = [&](const char* k, const std::string& v, uint16_t vc) {
+    c.text(8, y, k, col::dim);
+    c.text(110, y, Canvas::fit(v, c.w() - 116), vc);
+    y += st;
+  };
+  
+  rowReset("Population", fmtNum(e_.civ.popf), col::text);
+  rowReset("Era", eraName(e_.civ.eraIdx()), col::accent);
+  rowReset("Techs known", std::to_string(e_.civ.techsKnown()), col::good);
+  rowReset("Year", e_.civ.year() < 0 ? std::to_string(-e_.civ.year()) + " BC" : std::to_string(e_.civ.year()) + " AD", col::text);
+  
+  // Calculate playtime from tick count (60 seconds per tick)
+  uint32_t playSeconds = e_.civ.tick * 60;
+  char timeBuf[32];
+  if (playSeconds >= 86400) {
+    std::snprintf(timeBuf, sizeof timeBuf, "%d days", playSeconds / 86400);
+  } else if (playSeconds >= 3600) {
+    std::snprintf(timeBuf, sizeof timeBuf, "%d hours", playSeconds / 3600);
+  } else {
+    std::snprintf(timeBuf, sizeof timeBuf, "%d minutes", playSeconds / 60);
+  }
+  rowReset("Playtime", timeBuf, col::text);
+  
+  // Peers met
+  rowReset("Peers met", std::to_string(e_.dip.peers.size()), e_.dip.peers.empty() ? col::dim : col::good);
+  
+  // Alliances
+  int alliances = 0;
+  for (const auto& p : e_.dip.peers) {
+    if (p.allied) alliances++;
+  }
+  rowReset("Alliances", std::to_string(alliances), alliances > 0 ? col::good : col::dim);
+  
+  // Resources
+  float totalRes = 0;
+  for (int i = 0; i < RES_COUNT; i++) totalRes += e_.civ.res[i];
+  rowReset("Total resources", fmtNum(totalRes), col::text);
+}
+
+void Ui::drawSettings(Canvas& c) {
+  const bool tight = c.h() < 150;
+  const int st = tight ? 11 : 13;
+  
+  int y = 20;
+  auto row = [&](int idx, const char* k, const std::string& v, uint16_t vc) {
+    // Draw selection indicator
+    if (idx == settingsMenuIdx_) {
+      c.rect(0, y - 3, c.w(), st + 2, col::accent);
+      c.text(4, y, ">", col::bg);
+    }
+    c.text(8, y, k, idx == settingsMenuIdx_ ? col::text : col::dim);
+    c.text(110, y, Canvas::fit(v, c.w() - 116), vc);
+    y += st;
+  };
+  
+  row(0, "Sound", settings.sound ? "On" : "Off (M)", settings.sound ? col::good : col::dim);
+  row(1, "Volume", std::to_string(settings.volume) + " / 3", col::text);
+  row(2, "WiFi SSID", settings.wifiSsid.empty() ? "Not set" : settings.wifiSsid, settings.wifiSsid.empty() ? col::dim : col::good);
+  row(3, "Set WiFi", "Enter to configure", col::accent);
+  row(4, "Auto-update", settings.autoUpdate ? "On" : "Off", settings.autoUpdate ? col::good : col::dim);
+  row(5, "Check updates", "Enter to check", col::accent);
+  
+  y += 4;
+  c.text(8, y, "Controls:", col::accent);
+  y += st;
+  c.text(8, y, "Up/Down = Navigate", col::dim); y += st;
+  c.text(8, y, "Enter = Select/Toggle", col::dim); y += st;
+  c.text(8, y, "Left/Right = Volume", col::dim); y += st;
+  c.text(8, y, "Esc = Back to game", col::dim);
+}
+
 void Ui::render(Canvas& c, uint32_t nowMs, uint32_t nowS, const RadioInfo& radio) {
   nowS_ = nowS;
   c.clear();
@@ -393,7 +669,10 @@ void Ui::render(Canvas& c, uint32_t nowMs, uint32_t nowS, const RadioInfo& radio
     case 0: drawCiv(c, nowMs); break;
     case 1: drawPeers(c, nowS); break;
     case 2: drawLog(c); break;
-    default: drawRadio(c, radio); break;
+    case 3: drawRadio(c, radio); break;
+    case 4: drawStats(c, nowS); break;
+    case 5: drawSettings(c); break;
+    default: drawCiv(c, nowMs); break;
   }
   drawHeader(c, radio);
   drawTabs(c, radio);
@@ -401,6 +680,9 @@ void Ui::render(Canvas& c, uint32_t nowMs, uint32_t nowS, const RadioInfo& radio
   if (mode_ == Mode::ConfirmReset) drawReset(c);
   if (mode_ == Mode::Name) drawName(c, nowMs);
   if (mode_ == Mode::Code) drawCode(c, nowMs);
+  if (mode_ == Mode::Chat) drawChat(c, nowMs);
+  if (mode_ == Mode::WifiSsid) drawWifiSsid(c, nowMs);
+  if (mode_ == Mode::WifiPass) drawWifiPass(c, nowMs);
   if (confirmQuit_) drawQuit(c);
 }
 

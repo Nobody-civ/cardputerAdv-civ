@@ -134,6 +134,18 @@ std::vector<std::vector<uint8_t>> Engine::takeOutbox() {
   return out;
 }
 
+void Engine::sendChat(const std::string& msg) {
+  // Build chat packet: [sender name (12 bytes)][message text]
+  ByteWriter w;
+  std::string sender = cleanName(civ.name);
+  if (sender.empty()) sender = "Unknown";
+  w.fixedStr(sender, 12);
+  for (char c : msg) {
+    if (c >= 32 && c < 127) w.u8(c);  // printable ASCII only
+  }
+  dip.sendRaw(PKT_CHAT, 0, w.buf);  // broadcast to all nearby civs
+}
+
 uint32_t Engine::catchUp(uint32_t elapsedS, uint32_t secondsPerTick, uint32_t maxTicks) {
   uint32_t n = secondsPerTick ? elapsedS / secondsPerTick : 0;
   if (n > maxTicks) n = maxTicks;

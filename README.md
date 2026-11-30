@@ -4,6 +4,8 @@ An autonomous civilization game for the M5Stack Cardputer-Adv (ESP32-S3). Your p
 
 ## Quick Start: Flash Pre-Built Firmware
 
+**Latest release:** [v1.0.4](https://github.com/Nobody-civ/cardputerAdv-civ/releases/tag/v1.0.4) - Settings menu navigation, WiFi improvements
+
 The easiest way to get started is flashing our pre-built firmware:
 
 ### Using M5Burner (Recommended)
