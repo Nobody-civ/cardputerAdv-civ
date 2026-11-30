@@ -68,6 +68,10 @@ class Ui {
   void triggerOtaUpdate();
   bool takeOtaUpdateRequest() { bool r = otaUpdateReq_; otaUpdateReq_ = false; return r; }
   
+  // WiFi test
+  void triggerWifiTest();
+  bool takeWifiTestRequest() { bool r = wifiTestReq_; wifiTestReq_ = false; return r; }
+  
   // WiFi credentials
   void promptWifiSsid();
   void promptWifiPass();
@@ -107,7 +111,7 @@ class Ui {
   enum class Mode : uint8_t { Normal, ConfirmReset, Name, Code, Chat, WifiSsid, WifiPass };
   Mode mode_ = Mode::Normal;
   std::string nameBuf_, suggestion_, codeBuf_, codeMsg_, chatBuf_, wifiSsidBuf_, wifiPassBuf_;
-  bool codeOk_ = false, chatSendReq_ = false, otaUpdateReq_ = false;
+  bool codeOk_ = false, chatSendReq_ = false, otaUpdateReq_ = false, wifiTestReq_ = false;
   uint32_t nowS_ = 0;
   bool nameNewGame_ = false, nameMandatory_ = false, saveReq_ = false;
   uint32_t suggestN_ = 0;
