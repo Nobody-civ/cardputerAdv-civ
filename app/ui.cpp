@@ -72,6 +72,13 @@ void Ui::handleChar(char ch) {
     }
     return;
   }
+  if (mode_ == Mode::Chat) {
+    // Allow printable ASCII for chat messages
+    if (ch >= ' ' && ch <= '~' && chatBuf_.size() < 128) {
+      chatBuf_ += ch;
+    }
+    return;
+  }
   if (mode_ == Mode::Code) {
     bool ok = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '-';
     if (ok && codeBuf_.size() < 64) { codeBuf_ += static_cast<char>(ch >= 'a' && ch <= 'z' ? ch - 32 : ch); codeMsg_.clear(); }
