@@ -129,7 +129,7 @@ UiAction Ui::handleKey(Key k) {
           mode_ = Mode::Normal;
           std::string msg = "WiFi setup complete: " + settings.wifiSsid;
           toast(EventKind::Info, msg, 0);
-          triggerWifiTest();
+          triggerWifiSave();
         }
         break;
       case Key::Esc:
@@ -561,6 +561,10 @@ void Ui::triggerOtaUpdate() {
 
 void Ui::triggerWifiTest() {
   wifiTestReq_ = true;
+}
+
+void Ui::triggerWifiSave() {
+  wifiSaveReq_ = true;
 }
 
 void Ui::promptWifiSsid() {

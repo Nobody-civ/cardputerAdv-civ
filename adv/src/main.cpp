@@ -366,6 +366,42 @@ void loop() {
       g_ui->toast(EventKind::Info, "Message sent", now);
     }
   }
+  // Handle WiFi save trigger
+  if (g_ui->takeWifiSaveRequest()) {
+    saveWifiCredentials(g_ui->settings.wifiSsid, g_ui->settings.wifiPassword);
+    // Now test the connection
+    std::string ssid = g_ui->settings.wifiSsid;
+    std::string pass = g_ui->settings.wifiPassword;
+    
+    if (!ssid.empty()) {
+      M5Cardputer.Display.fillScreen(0);
+      M5Cardputer.Display.drawString("Testing WiFi connection...", 8, 8);
+      
+      // Attempt to connect
+      WiFi.mode(WIFI_STA);
+      WiFi.begin(ssid.c_str(), pass.c_str());
+      
+      int attempts = 0;
+      while (WiFi.status() != WL_CONNECTED && attempts < 30) {
+        delay(500);
+        attempts++;
+      }
+      
+      if (WiFi.status() == WL_CONNECTED) {
+        std::string msg = "Connected to WiFi: " + ssid;
+        M5Cardputer.Display.drawString(msg.c_str(), 8, 24);
+        g_ui->toast(EventKind::Info, msg, now);
+      } else {
+        std::string msg = "Failed to connect to: " + ssid;
+        M5Cardputer.Display.drawString(msg.c_str(), 8, 24);
+        g_ui->toast(EventKind::Danger, msg, now);
+      }
+      
+      WiFi.disconnect();
+    }
+    g_dirty = true;
+  }
+  
   // Handle OTA update trigger
   static bool otaInProgress = false;
   if (!otaInProgress && g_ui->takeOtaUpdateRequest()) {
@@ -400,45 +436,7 @@ void loop() {
     }
   }
   
-  // Handle WiFi test trigger
-  static bool wifiTestInProgress = false;
-  if (!wifiTestInProgress && g_ui->takeWifiTestRequest()) {
-    std::string ssid, pass;
-    loadWifiCredentials(ssid, pass);
-    
-    if (ssid.empty()) {
-      g_ui->toast(EventKind::Danger, "No WiFi SSID configured", now);
-    } else {
-      wifiTestInProgress = true;
-      M5Cardputer.Display.fillScreen(0);
-      M5Cardputer.Display.drawString("Testing WiFi connection...", 8, 8);
-      
-      // Attempt to connect
-      WiFi.mode(WIFI_STA);
-      WiFi.begin(ssid.c_str(), pass.c_str());
-      
-      int attempts = 0;
-      bool connected = false;
-      while (WiFi.status() != WL_CONNECTED && attempts < 30) {
-        delay(500);
-        attempts++;
-      }
-      
-      if (WiFi.status() == WL_CONNECTED) {
-        std::string msg = "Connected to WiFi: " + ssid;
-        M5Cardputer.Display.drawString(msg.c_str(), 8, 24);
-        g_ui->toast(EventKind::Info, msg, now);
-      } else {
-        std::string msg = "Failed to connect to: " + ssid;
-        M5Cardputer.Display.drawString(msg.c_str(), 8, 24);
-        g_ui->toast(EventKind::Danger, msg, now);
-      }
-      
-      WiFi.disconnect();
-      wifiTestInProgress = false;
-      g_dirty = true;
-    }
-  }
+
   
   if (quit) {                                              // there is no "exit" on a microcontroller: save, blank, and sleep until a key
     if (g_fsOk) { g_eng->saveFile(kSavePath); writeU32(kClockPath, wallSeconds()); }
