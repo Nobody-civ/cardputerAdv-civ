@@ -211,25 +211,25 @@ bool Engine::deserialize(const std::vector<uint8_t>& data) {
 
 namespace {
 bool atomicWrite(const std::string& path, const std::vector<uint8_t>& d) {
-  Serial.printf("[SAVE] Writing %zu bytes to %s\n", d.size(), path.c_str());
+  printf("[SAVE] Writing %zu bytes to %s\n", d.size(), path.c_str());
   FILE* f = std::fopen(path.c_str(), "wb");
   if (!f) {
-    Serial.printf("[SAVE] ERROR: fopen failed for %s\n", path.c_str());
+    printf("[SAVE] ERROR: fopen failed for %s\n", path.c_str());
     return false;
   }
   size_t written = std::fwrite(d.data(), 1, d.size(), f);
   if (written != d.size()) {
-    Serial.printf("[SAVE] ERROR: fwrite wrote %zu of %zu bytes\n", written, d.size());
+    printf("[SAVE] ERROR: fwrite wrote %zu of %zu bytes\n", written, d.size());
     std::fclose(f);
     return false;
   }
   if (std::fflush(f) != 0) {
-    Serial.println("[SAVE] ERROR: fflush failed");
+    printf("[SAVE] ERROR: fflush failed\n");
     std::fclose(f);
     return false;
   }
   if (std::fclose(f) != 0) {
-    Serial.println("[SAVE] ERROR: fclose failed");
+    printf("[SAVE] ERROR: fclose failed\n");
     return false;
   }
   // Verify file was written by checking size
@@ -238,17 +238,17 @@ bool atomicWrite(const std::string& path, const std::vector<uint8_t>& d) {
     fseek(verify, 0, SEEK_END);
     long fileSize = ftell(verify);
     fclose(verify);
-    Serial.printf("[SAVE] SUCCESS: File written and verified (%ld bytes)\n", fileSize);
+    printf("[SAVE] SUCCESS: File written and verified (%ld bytes)\n", fileSize);
     return true;
   }
-  Serial.println("[SAVE] ERROR: Could not verify file after write");
+  printf("[SAVE] ERROR: Could not verify file after write\n");
   return false;
 }
 bool readFile(const std::string& path, std::vector<uint8_t>& d, size_t maxBytes) {
-  Serial.printf("[LOAD] Reading from %s\n", path.c_str());
+  printf("[LOAD] Reading from %s\n", path.c_str());
   FILE* f = std::fopen(path.c_str(), "rb");
   if (!f) {
-    Serial.printf("[LOAD] ERROR: fopen failed for %s (file may not exist)\n", path.c_str());
+    printf("[LOAD] ERROR: fopen failed for %s (file may not exist)\n", path.c_str());
     return false;
   }
   d.clear();
@@ -261,10 +261,10 @@ bool readFile(const std::string& path, std::vector<uint8_t>& d, size_t maxBytes)
   }
   std::fclose(f);
   if (!ok) {
-    Serial.println("[LOAD] ERROR: File too large");
+    printf("[LOAD] ERROR: File too large\n");
     return false;
   }
-  Serial.printf("[LOAD] Read %zu bytes\n", d.size());
+  printf("[LOAD] Read %zu bytes\n", d.size());
   return true;
 }
 }  // namespace
