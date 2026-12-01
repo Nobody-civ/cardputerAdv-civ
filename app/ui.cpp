@@ -669,6 +669,12 @@ void Ui::drawSettings(Canvas& c) {
   row(4, "Auto-update", settings.autoUpdate ? "On" : "Off", settings.autoUpdate ? col::good : col::dim);
   row(5, "Check updates", "Enter to check", col::accent);
   
+#ifdef FIRMWARE_VERSION
+  row(6, "Version", FIRMWARE_VERSION, col::text);
+#else
+  row(6, "Version", "unknown", col::dim);
+#endif
+  
   y += 4;
   c.text(8, y, "Controls:", col::accent);
   y += st;

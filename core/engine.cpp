@@ -211,13 +211,12 @@ bool Engine::deserialize(const std::vector<uint8_t>& data) {
 
 namespace {
 bool atomicWrite(const std::string& path, const std::vector<uint8_t>& d) {
-  std::string tmp = path + ".tmp";
-  FILE* f = std::fopen(tmp.c_str(), "wb");
+  // Simplified write for ESP32 LittleFS/SPIFFS compatibility
+  FILE* f = std::fopen(path.c_str(), "wb");
   if (!f) return false;
-  bool ok = std::fwrite(d.data(), 1, d.size(), f) == d.size() && std::fflush(f) == 0 && fsync(fileno(f)) == 0;
-  ok = (std::fclose(f) == 0) && ok;
-  if (!ok) { std::remove(tmp.c_str()); return false; }
-  return std::rename(tmp.c_str(), path.c_str()) == 0;
+  size_t written = std::fwrite(d.data(), 1, d.size(), f);
+  bool ok = (written == d.size()) && (std::fflush(f) == 0) && (std::fclose(f) == 0);
+  return ok;
 }
 bool readFile(const std::string& path, std::vector<uint8_t>& d, size_t maxBytes) {
   FILE* f = std::fopen(path.c_str(), "rb");

@@ -1,5 +1,6 @@
 #include "ota_update.h"
 #include <ArduinoJson.h>
+#include <time.h>
 
 namespace cz {
 
@@ -10,7 +11,10 @@ void OtaUpdater::setConfig(const OtaConfig& config) {
 }
 
 String OtaUpdater::getCurrentVersion() const {
-  // Read version from LittleFS or return default
+#ifdef FIRMWARE_VERSION
+  return FIRMWARE_VERSION;
+#else
+  // Fall back to reading from LittleFS if not defined at compile time
   if (LittleFS.exists("/littlefs/version.txt")) {
     File f = LittleFS.open("/littlefs/version.txt", "r");
     String v = f.readString();
@@ -19,6 +23,7 @@ String OtaUpdater::getCurrentVersion() const {
     return v;
   }
   return "1.0.0";
+#endif
 }
 
 String OtaUpdater::getLatestVersion() {
@@ -29,12 +34,13 @@ String OtaUpdater::getLatestVersion() {
   String url = "https://api.github.com/repos/" + config_.githubRepo + "/releases/latest";
   
   http.setFollowRedirects(HTTPC_FORCE_FOLLOW_REDIRECTS);
-  http.setTimeout(10000);
+  http.setTimeout(15000);
+  http.setUserAgent("Cardputer-Civ-OTA/1.0");
   http.begin(url);
   
   int code = http.GET();
   if (code != HTTP_CODE_OK) {
-    error_ = "Failed to fetch release info: " + String(code);
+    error_ = "Failed to fetch release info: HTTP " + String(code);
     http.end();
     return "";
   }
@@ -79,27 +85,29 @@ bool OtaUpdater::downloadAndFlash(const String& url) {
   
   HTTPClient http;
   http.setFollowRedirects(HTTPC_FORCE_FOLLOW_REDIRECTS);
-  http.setTimeout(30000);
+  http.setTimeout(60000);
+  http.setUserAgent("Cardputer-Civ-OTA/1.0");
   http.begin(url);
   
   int code = http.GET();
   if (code != HTTP_CODE_OK) {
-    error_ = "Failed to download firmware: " + String(code);
+    error_ = "Failed to download firmware: HTTP " + String(code);
     http.end();
     return false;
   }
   
   size_t contentLength = http.getSize();
-  if (contentLength == 0 || contentLength > ESP.getFreeHeap()) {
+  if (contentLength == 0) {
     error_ = "Invalid firmware size";
     http.end();
     return false;
   }
   
-  // Begin update
-  bool ok = Update.begin(contentLength);
+  // Begin update - use size 0 for unknown size on ESP32-S3
+  bool ok = Update.begin(0);
   if (!ok) {
-    error_ = "Update.begin failed: " + String(Update.errorString());
+    int errCode = Update.getError();
+    error_ = "Update.begin failed: code=" + String(errCode) + ", msg=" + String(Update.errorString());
     http.end();
     return false;
   }
@@ -111,8 +119,9 @@ bool OtaUpdater::downloadAndFlash(const String& url) {
   size_t written = Update.writeStream(*stream);
   
   if (written != contentLength) {
-    error_ = "Write failed: expected " + String(contentLength) + ", wrote " + String(written);
-    Update.end();
+    int errCode = Update.getError();
+    error_ = "Write failed: expected " + String(contentLength) + ", wrote " + String(written) + ", code=" + String(errCode);
+    Update.end(false);
     http.end();
     return false;
   }
@@ -121,7 +130,8 @@ bool OtaUpdater::downloadAndFlash(const String& url) {
   
   // End update and reboot
   if (!Update.end(true)) {
-    error_ = "Update.end failed: " + String(Update.errorString());
+    int errCode = Update.getError();
+    error_ = "Update.end failed: code=" + String(errCode) + ", msg=" + String(Update.errorString());
     return false;
   }
   
@@ -132,6 +142,38 @@ bool OtaUpdater::downloadAndFlash(const String& url) {
   return true;
 }
 
+// Compare two semantic versions. Returns true if a > b.
+static bool versionGreater(const String& a, const String& b) {
+  // Strip 'v' prefix if present
+  String va = a, vb = b;
+  if (va.startsWith("v")) va = va.substring(1);
+  if (vb.startsWith("v")) vb = vb.substring(1);
+  
+  // Split by '.' and compare each component numerically
+  int i = 0, j = 0;
+  while (i < va.length() || j < vb.length()) {
+    // Extract next numeric component from a
+    long numA = 0;
+    while (i < va.length() && isDigit(va[i])) {
+      numA = numA * 10 + (va[i] - '0');
+      i++;
+    }
+    if (i < va.length() && va[i] == '.') i++;  // skip dot
+    
+    // Extract next numeric component from b
+    long numB = 0;
+    while (j < vb.length() && isDigit(vb[j])) {
+      numB = numB * 10 + (vb[j] - '0');
+      j++;
+    }
+    if (j < vb.length() && vb[j] == '.') j++;  // skip dot
+    
+    if (numA > numB) return true;
+    if (numA < numB) return false;
+  }
+  return false;  // equal
+}
+
 bool OtaUpdater::checkForUpdates(String& latestVersion) {
   String current = getCurrentVersion();
   String remote = getLatestVersion();
@@ -140,9 +182,8 @@ bool OtaUpdater::checkForUpdates(String& latestVersion) {
   
   latestVersion = remote;
   
-  // Simple version comparison (assumes semantic versioning)
-  // For now, just check if they're different
-  return current != remote;
+  // Proper semantic version comparison
+  return versionGreater(remote, current);
 }
 
 bool OtaUpdater::startUpdate() {
@@ -153,17 +194,38 @@ bool OtaUpdater::startUpdate() {
   // Connect to WiFi
   if (!connectWifi()) return false;
   
+  // Sync time via NTP (required for SSL certificate verification)
+  configTzTime("UTC", "pool.ntp.org", "time.nist.gov");
+  time_t now = time(nullptr);
+  int ntpAttempts = 0;
+  while (now < 1700000000 && ntpAttempts < 20) {  // Wait until after Nov 2023
+    delay(500);
+    now = time(nullptr);
+    ntpAttempts++;
+  }
+  if (now < 1700000000) {
+    error_ = "NTP sync failed - SSL verification may fail";
+    // Continue anyway, but warn user
+  }
+  
+  // Verify WiFi is still connected before making HTTP requests
+  if (WiFi.status() != WL_CONNECTED) {
+    error_ = "WiFi disconnected during update check";
+    return false;
+  }
+  
   // Get latest release info from GitHub API
   String url = "https://api.github.com/repos/" + config_.githubRepo + "/releases/latest";
   
   HTTPClient http;
   http.setFollowRedirects(HTTPC_FORCE_FOLLOW_REDIRECTS);
-  http.setTimeout(10000);
+  http.setTimeout(15000);
+  http.setUserAgent("Cardputer-Civ-OTA/1.0");
   http.begin(url);
   
   int code = http.GET();
   if (code != HTTP_CODE_OK) {
-    error_ = "Failed to fetch release info: " + String(code);
+    error_ = "Failed to fetch release info: HTTP " + String(code);
     http.end();
     return false;
   }
@@ -183,6 +245,13 @@ bool OtaUpdater::startUpdate() {
   if (tag == "") {
     error_ = "No tag found in release info";
     return false;
+  }
+  
+  // Check if we actually need to update
+  String currentVersion = getCurrentVersion();
+  if (!versionGreater(tag, currentVersion)) {
+    error_.clear();  // Not an error, just up to date
+    return false;   // No update needed
   }
   
   // Find the firmware asset download URL
