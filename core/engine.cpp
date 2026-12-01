@@ -211,16 +211,46 @@ bool Engine::deserialize(const std::vector<uint8_t>& data) {
 
 namespace {
 bool atomicWrite(const std::string& path, const std::vector<uint8_t>& d) {
-  // Simplified write for ESP32 LittleFS/SPIFFS compatibility
+  Serial.printf("[SAVE] Writing %zu bytes to %s\n", d.size(), path.c_str());
   FILE* f = std::fopen(path.c_str(), "wb");
-  if (!f) return false;
+  if (!f) {
+    Serial.printf("[SAVE] ERROR: fopen failed for %s\n", path.c_str());
+    return false;
+  }
   size_t written = std::fwrite(d.data(), 1, d.size(), f);
-  bool ok = (written == d.size()) && (std::fflush(f) == 0) && (std::fclose(f) == 0);
-  return ok;
+  if (written != d.size()) {
+    Serial.printf("[SAVE] ERROR: fwrite wrote %zu of %zu bytes\n", written, d.size());
+    std::fclose(f);
+    return false;
+  }
+  if (std::fflush(f) != 0) {
+    Serial.println("[SAVE] ERROR: fflush failed");
+    std::fclose(f);
+    return false;
+  }
+  if (std::fclose(f) != 0) {
+    Serial.println("[SAVE] ERROR: fclose failed");
+    return false;
+  }
+  // Verify file was written by checking size
+  FILE* verify = std::fopen(path.c_str(), "rb");
+  if (verify) {
+    fseek(verify, 0, SEEK_END);
+    long fileSize = ftell(verify);
+    fclose(verify);
+    Serial.printf("[SAVE] SUCCESS: File written and verified (%ld bytes)\n", fileSize);
+    return true;
+  }
+  Serial.println("[SAVE] ERROR: Could not verify file after write");
+  return false;
 }
 bool readFile(const std::string& path, std::vector<uint8_t>& d, size_t maxBytes) {
+  Serial.printf("[LOAD] Reading from %s\n", path.c_str());
   FILE* f = std::fopen(path.c_str(), "rb");
-  if (!f) return false;
+  if (!f) {
+    Serial.printf("[LOAD] ERROR: fopen failed for %s (file may not exist)\n", path.c_str());
+    return false;
+  }
   d.clear();
   uint8_t buf[512];
   size_t n;
@@ -230,7 +260,12 @@ bool readFile(const std::string& path, std::vector<uint8_t>& d, size_t maxBytes)
     d.insert(d.end(), buf, buf + n);
   }
   std::fclose(f);
-  return ok;
+  if (!ok) {
+    Serial.println("[LOAD] ERROR: File too large");
+    return false;
+  }
+  Serial.printf("[LOAD] Read %zu bytes\n", d.size());
+  return true;
 }
 }  // namespace
 

@@ -435,6 +435,7 @@ void setup() {
   Serial.println("=== End Partition Check ===");
   
   // Try LittleFS without formatting first; format only as last resort.
+  Serial.println("=== FILESYSTEM INITIALIZATION ===");
   Serial.println("Attempting to mount LittleFS...");
   g_fsOk = LittleFS.begin(false);
   if (!g_fsOk) {
@@ -486,6 +487,7 @@ void setup() {
       g_note = "Storage issue: writes may fail";
     }
   }
+  Serial.printf("Filesystem status: %s\n", g_fsOk ? "OK" : "FAILED");
   
   // Detect which filesystem path scheme works
   if (g_fsOk) {
@@ -502,10 +504,18 @@ void setup() {
   bool loaded = false;
   if (g_fsOk) {
     try {
+      Serial.printf("Attempting to load existing game from %s\n", kSavePath);
       loaded = g_eng->loadFile(kSavePath);
+      if (loaded) {
+        Serial.println("Successfully loaded saved game");
+      } else {
+        Serial.println("No saved game found or failed to load - starting new game");
+      }
     } catch (...) {
       Serial.println("Error loading save file");
     }
+  } else {
+    Serial.println("Filesystem not available - cannot load saved game");
   }
   g_eng->log.sink = &g_alerts;
   if (g_fsOk) {
@@ -755,13 +765,18 @@ void loop() {
     else if (g_ui->handleKey(ev.key) == UiAction::Quit) quit = true;
     else g_dirty = true;
   }
-  if (g_ui->takeSaveRequest() && g_fsOk) {
-    bool saved = g_eng->saveFile(kSavePath);
-    if (saved) {
-      writeU32(kClockPath, wallSeconds());
-      Serial.println("Game saved successfully");
+  if (g_ui->takeSaveRequest()) {
+    Serial.println("Save request received from UI");
+    if (g_fsOk) {
+      bool saved = g_eng->saveFile(kSavePath);
+      if (saved) {
+        writeU32(kClockPath, wallSeconds());
+        Serial.println("Game saved successfully");
+      } else {
+        Serial.printf("Failed to save game to %s\n", kSavePath);
+      }
     } else {
-      Serial.printf("Failed to save game to %s\n", kSavePath);
+      Serial.println("Cannot save: filesystem not available");
     }
     g_alerts.q.clear();
   }
