@@ -10,12 +10,13 @@
 #include "esp_partition.h"
 #include <M5Cardputer.h>
 #include <M5Unified.h>
-#include "utility/led/LED_Strip_Class.hpp"
-#include "utility/led/LED_Base.hpp"
+
+#include <FastLED.h>
 #include <time.h>
 #include <memory>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "freertos/semphr.h"
 #include "../../app/tones.h"
 #include "../../app/ui.h"
 #include "../../radio/gps.h"
@@ -23,7 +24,7 @@
 #include "../../radio/sx1262.h"
 #include "adv_ble.h"
 #include "adv_bus.h"
-#include "ota/ota_update.h"
+
 
 using namespace cz;
 
@@ -34,13 +35,23 @@ constexpr uint32_t kSecondsPerTick = 60;                 // same game speed as t
 const char* kSavePath = nullptr;
 const char* kClockPath = nullptr;
 const char* kUpdatePath = nullptr;
-const char* kWifiPath = nullptr;
+
 constexpr int kGpsRx = 15, kGpsTx = 13;                  // Cap LoRa-1262 GPS UART (M5Stack's page lists G15/G13; if no data, swap these two)
 
 struct AlertQueue : IAlertSink {
   std::vector<Event> q;
   void notify(const Event& e) override { q.push_back(e); }
 };
+
+// Global LED array for FastLED
+CRGB leds[1];
+
+// Global radio status variables for onStatusChange callback
+static bool g_bleWasOnline = false;
+static bool g_loraWasOnline = false;
+
+// Mutex to protect shared state between radio task and main loop
+static SemaphoreHandle_t g_radioMutex = nullptr;
 
 // ---- wall clock: the Adv's RTC if it has a sane time, otherwise "last known time + uptime" (no offline catch-up then).
 uint32_t g_clockBase = 0, g_clockBaseMs = 0;
@@ -62,7 +73,7 @@ uint32_t readU32(const char* path) {
 }
 void writeU32(const char* path, uint32_t v) { FILE* f = fopen(path, "w"); if (!f) return; fprintf(f, "%lu\n", static_cast<unsigned long>(v)); fclose(f); }
 
-// WiFi credentials storage using NVS (works with M5 Launcher)
+
 static bool g_nvsOk = false;
 static bool g_fsOk = false;
 
@@ -76,7 +87,7 @@ void detectFsPaths() {
     kSavePath = "/littlefs/save.bin";
     kClockPath = "/littlefs/lastrun";
     kUpdatePath = "/littlefs/update.czpack";
-    kWifiPath = "/littlefs/wifi.json";
+
     Serial.println("Using M5 Launcher filesystem paths (/littlefs/)");
     return;
   }
@@ -88,7 +99,7 @@ void detectFsPaths() {
     kSavePath = "/save.bin";
     kClockPath = "/lastrun";
     kUpdatePath = "/update.czpack";
-    kWifiPath = "/wifi.json";
+
     Serial.println("Using direct flash filesystem paths (/)");
     return;
   }
@@ -96,7 +107,7 @@ void detectFsPaths() {
   kSavePath = "/littlefs/save.bin";
   kClockPath = "/littlefs/lastrun";
   kUpdatePath = "/littlefs/update.czpack";
-  kWifiPath = "/littlefs/wifi.json";
+
   Serial.println("Defaulting to M5 Launcher filesystem paths");
 }
 
@@ -115,127 +126,137 @@ void initNvs() {
   }
 }
 
-bool saveWifiCredentials(const std::string& ssid, const std::string& pass) {
-  bool nvsSaved = false;
-  bool fsSaved = false;
-  
-  // Save to NVS
-  if (g_nvsOk) {
-    nvs_handle_t handle;
-    esp_err_t err = nvs_open("wifi", NVS_READWRITE, &handle);
-    if (err == ESP_OK) {
-      size_t ssid_len = ssid.length() + 1;
-      err = nvs_set_blob(handle, "ssid", ssid.c_str(), ssid_len);
-      if (err == ESP_OK) {
-        size_t pass_len = pass.length() + 1;
-        err = nvs_set_blob(handle, "pass", pass.c_str(), pass_len);
-      }
-      if (err == ESP_OK) {
-        err = nvs_commit(handle);
-      }
-      nvs_close(handle);
-      
-      if (err == ESP_OK) {
-        nvsSaved = true;
-        Serial.println("WiFi credentials saved to NVS");
-      } else {
-        Serial.printf("NVS save failed: %d\n", err);
-      }
-    } else {
-      Serial.printf("NVS open failed: %d\n", err);
-    }
+// NVS game save/load
+static const char* kNvsNamespace = "civsave";
+static const char* kNvsKeyGame = "game";
+static const size_t kNvsSaveSize = 4096;  // max NVS blob size
+
+bool saveGameToNvs(const std::vector<uint8_t>& data) {
+  if (!g_nvsOk) return false;
+  if (data.size() > kNvsSaveSize) {
+    Serial.println("Game save too large for NVS");
+    return false;
   }
   
-  // Also save to filesystem for M5 Launcher compatibility
-  if (g_fsOk && kWifiPath) {
-    FILE* f = fopen(kWifiPath, "w");
-    if (f) {
-      fprintf(f, "{\"ssid\":\"%s\",\"pass\":\"%s\"}\n", ssid.c_str(), pass.c_str());
-      fclose(f);
-      fsSaved = true;
-      Serial.println("WiFi credentials saved to filesystem");
-    } else {
-      Serial.printf("Failed to open %s for writing\n", kWifiPath);
-    }
+  nvs_handle_t handle;
+  esp_err_t err = nvs_open(kNvsNamespace, NVS_READWRITE, &handle);
+  if (err != ESP_OK) {
+    Serial.printf("NVS open failed: %d\n", err);
+    return false;
   }
   
-  return nvsSaved || fsSaved;
+  err = nvs_set_blob(handle, kNvsKeyGame, data.data(), data.size());
+  if (err != ESP_OK) {
+    Serial.printf("NVS set_blob failed: %d\n", err);
+    nvs_close(handle);
+    return false;
+  }
+  
+  err = nvs_commit(handle);
+  nvs_close(handle);
+  
+  if (err != ESP_OK) {
+    Serial.printf("NVS commit failed: %d\n", err);
+    return false;
+  }
+  
+  Serial.printf("Game saved to NVS (%zu bytes)\n", data.size());
+  return true;
 }
 
-void loadWifiCredentials(std::string& ssid, std::string& pass) {
-  ssid.clear();
-  pass.clear();
+bool loadGameFromNvs(std::vector<uint8_t>& data) {
+  if (!g_nvsOk) return false;
   
-  // Try NVS first
-  if (g_nvsOk) {
-    nvs_handle_t handle;
-    esp_err_t err = nvs_open("wifi", NVS_READONLY, &handle);
+  nvs_handle_t handle;
+  esp_err_t err = nvs_open(kNvsNamespace, NVS_READONLY, &handle);
+  if (err != ESP_OK) {
+    Serial.printf("NVS open failed: %d\n", err);
+    return false;
+  }
+  
+  size_t len = kNvsSaveSize;
+  std::vector<uint8_t> buf(len);
+  err = nvs_get_blob(handle, kNvsKeyGame, buf.data(), &len);
+  nvs_close(handle);
+  
+  if (err != ESP_OK) {
+    Serial.printf("NVS get_blob failed: %d\n", err);
+    return false;
+  }
+  
+  data.assign(buf.begin(), buf.begin() + len);
+  Serial.printf("Game loaded from NVS (%zu bytes)\n", len);
+  return true;
+}
+
+// UI settings persistence (LED notifications, sound, volume)
+bool saveUiSettings(const UiSettings& s) {
+  if (!g_nvsOk) return false;
+  
+  nvs_handle_t handle;
+  esp_err_t err = nvs_open("uisettings", NVS_READWRITE, &handle);
+  if (err != ESP_OK) {
+    Serial.printf("NVS open failed: %d\n", err);
+    return false;
+  }
+  
+  // Save ledNotifications as u8
+  uint8_t led = s.ledNotifications ? 1 : 0;
+  err = nvs_set_u8(handle, "led", led);
+  if (err != ESP_OK) {
+    Serial.printf("NVS set led failed: %d\n", err);
+    nvs_close(handle);
+    return false;
+  }
+  
+  // Save sound as u8
+  uint8_t snd = s.sound ? 1 : 0;
+  err = nvs_set_u8(handle, "sound", snd);
+  if (err == ESP_OK) {
+    // Save volume as u8
+    err = nvs_set_u8(handle, "vol", static_cast<uint8_t>(s.volume));
+  }
+  
+  if (err == ESP_OK) {
+    err = nvs_commit(handle);
     if (err == ESP_OK) {
-      size_t ssid_len = 64;
-      char ssid_buf[64];
-      err = nvs_get_blob(handle, "ssid", ssid_buf, &ssid_len);
-      if (err == ESP_OK) {
-        ssid_buf[ssid_len - 1] = '\0';
-        ssid = std::string(ssid_buf);
-      }
-      
-      size_t pass_len = 64;
-      char pass_buf[64];
-      err = nvs_get_blob(handle, "pass", pass_buf, &pass_len);
-      if (err == ESP_OK) {
-        pass_buf[pass_len - 1] = '\0';
-        pass = std::string(pass_buf);
-      }
-      
-      nvs_close(handle);
-      
-      if (!ssid.empty()) {
-        Serial.println("WiFi credentials loaded from NVS");
-        return;
-      }
-    } else {
-      Serial.printf("NVS open for read failed: %d\n", err);
+      Serial.println("UI settings saved to NVS");
     }
   }
   
-  // Fall back to filesystem
-  if (g_fsOk && kWifiPath) {
-    FILE* f = fopen(kWifiPath, "r");
-    if (f) {
-      char line[256];
-      if (fgets(line, sizeof(line), f)) {
-        fclose(f);
-        // Simple JSON parsing: find ssid and pass values
-        std::string json(line);
-        size_t ssidStart = json.find("\"ssid\":\"");
-        if (ssidStart != std::string::npos) {
-          ssidStart += 8;  // Skip past "ssid":" 
-          size_t ssidEnd = json.find("\"", ssidStart);
-          if (ssidEnd != std::string::npos) {
-            ssid = json.substr(ssidStart, ssidEnd - ssidStart);
-          }
-        }
-        
-        size_t passStart = json.find("\"pass\":\"");
-        if (passStart != std::string::npos) {
-          passStart += 8;  // Skip past "pass":" 
-          size_t passEnd = json.find("\"", passStart);
-          if (passEnd != std::string::npos) {
-            pass = json.substr(passStart, passEnd - passStart);
-          }
-        }
-        
-        if (!ssid.empty()) {
-          Serial.println("WiFi credentials loaded from filesystem");
-          return;
-        }
-      } else {
-        fclose(f);
-      }
-    } else {
-      Serial.printf("Failed to open %s for reading\n", kWifiPath);
-    }
+  nvs_close(handle);
+  return err == ESP_OK;
+}
+
+void loadUiSettings(UiSettings& s) {
+  if (!g_nvsOk) return;
+  
+  nvs_handle_t handle;
+  esp_err_t err = nvs_open("uisettings", NVS_READONLY, &handle);
+  if (err != ESP_OK) {
+    return;  // No saved settings, use defaults
   }
+  
+  uint8_t led;
+  err = nvs_get_u8(handle, "led", &led);
+  if (err == ESP_OK) {
+    s.ledNotifications = led != 0;
+  }
+  
+  uint8_t snd;
+  err = nvs_get_u8(handle, "sound", &snd);
+  if (err == ESP_OK) {
+    s.sound = snd != 0;
+  }
+  
+  uint8_t vol;
+  err = nvs_get_u8(handle, "vol", &vol);
+  if (err == ESP_OK) {
+    s.volume = vol;
+  }
+  
+  nvs_close(handle);
+  Serial.println("UI settings loaded from NVS");
 }
 
 // ---- keyboard: F up, X down, Z left, C right (same as the Zero); also the printed arrow keys ; . , /
@@ -281,7 +302,9 @@ void collectKeys(std::vector<KeyEvent>& out, bool typing) {
   // Handle typed characters from word buffer
   for (char c : st.word) {
     if (typing) {
-      // In typing mode, all printable chars go to text input
+      // In typing mode, ESC (backtick) exits prompts
+      if (c == '`') { out.push_back({Key::Esc, 0}); break; }
+      // All other printable chars go to text input
       if (c >= ' ' && c <= '~') out.push_back({Key::None, c});
     } else {
       // In navigation mode, map specific keys
@@ -323,7 +346,6 @@ static std::unique_ptr<NimBleRadio> g_ble;
 static std::unique_ptr<RadioManager> g_mgr;
 static NmeaParser g_gps;
 static uint32_t g_gpsLastByte = 0;
-static OtaUpdater g_ota;
 static uint32_t g_tickAcc = 0, g_lastMs = 0, g_lastPoll = 0, g_lastDraw = 0, g_lastSave = 0;
 static std::string g_note;
 
@@ -331,12 +353,22 @@ static std::string g_note;
 void radioTask(void* params) {
   while (true) {
     uint32_t now = millis();
-    if (g_mgr) {
-      g_mgr->service(now);
-      // Process received packets immediately
-      for (auto& f : g_mgr->takeReceived()) {
-        g_eng->onPacket(f.data(), f.size(), wallSeconds());
+    if (g_mgr && g_radioMutex) {
+      // Protect shared state with mutex
+      xSemaphoreTake(g_radioMutex, portMAX_DELAY);
+      try {
+        g_mgr->service(now);
+        // Process received packets immediately
+        std::vector<std::vector<uint8_t>> frames = g_mgr->takeReceived();
+        for (auto& f : frames) {
+          if (g_eng) {
+            g_eng->onPacket(f.data(), f.size(), wallSeconds());
+          }
+        }
+      } catch (...) {
+        // Ignore exceptions in radio task
       }
+      xSemaphoreGive(g_radioMutex);
     }
     vTaskDelay(pdMS_TO_TICKS(500));  // Service radios every 500ms on separate core
   }
@@ -344,8 +376,8 @@ void radioTask(void* params) {
 
 // Helper: set LED to blue for radio online indicator
 static void ledBlueFlash() {
-  M5.Led.setColor(0, 0, 0, 255);  // Blue (index, r, g, b) - WS2812 uses GRB order
-  M5.Led.display();
+  leds[0] = CRGB::Blue;
+  FastLED.show();
 }
 
 void setup() {
@@ -364,47 +396,28 @@ void setup() {
   pinMode(38, OUTPUT);
   digitalWrite(38, HIGH);
   
-  // Initialize RMT bus for WS2812 RGB LED on data pin G21
-  auto busled = std::make_shared<m5::LedBus_RMT>();
-  auto buscfg = busled->getConfig();
-  buscfg.pin_data = 21;
-  busled->setConfig(buscfg);
-  
-  // Configure LED strip (1 LED, 3 bytes/LED, GRB order for WS2812)
-  auto led_strip = std::make_shared<m5::LED_Strip_Class>();
-  auto ledcfg = led_strip->getConfig();
-  ledcfg.led_count = 1;
-  ledcfg.byte_per_led = 3;
-  ledcfg.color_order = m5::LED_Strip_Class::config_t::color_order_grb;
-  led_strip->setConfig(ledcfg);
-  led_strip->setBus(busled);
-  M5.Led.setLedInstance(led_strip);
-  M5.Led.begin();
+  // Initialize FastLED for WS2812 RGB LED on pin 21 (GRB color order)
+  FastLED.addLeds<WS2812B, 21, GRB>(leds, 1);
+  FastLED.setBrightness(100);
   
   // Spectrum boot effect: rainbow color cycle during title screen
   for (int hue = 0; hue < 360; hue += 15) {
-    float h = hue / 360.0f;
-    float s = 1.0f, v = 0.4f;
-    // HSV to RGB conversion
-    int i = static_cast<int>(h * 6);
-    float f = h * 6 - i;
-    float p = v * (1 - s), q = v * (1 - f * s), t = v * (1 - (1 - f) * s);
-    uint8_t r, g, b;
-    switch (i % 6) {
-      case 0: r = static_cast<uint8_t>(v * 255); g = static_cast<uint8_t>(t * 255); b = static_cast<uint8_t>(p * 255); break;
-      case 1: r = static_cast<uint8_t>(q * 255); g = static_cast<uint8_t>(v * 255); b = static_cast<uint8_t>(p * 255); break;
-      case 2: r = static_cast<uint8_t>(p * 255); g = static_cast<uint8_t>(v * 255); b = static_cast<uint8_t>(t * 255); break;
-      case 3: r = static_cast<uint8_t>(p * 255); g = static_cast<uint8_t>(q * 255); b = static_cast<uint8_t>(v * 255); break;
-      case 4: r = static_cast<uint8_t>(t * 255); g = static_cast<uint8_t>(p * 255); b = static_cast<uint8_t>(v * 255); break;
-      default: r = static_cast<uint8_t>(v * 255); g = static_cast<uint8_t>(p * 255); b = static_cast<uint8_t>(q * 255); break;
-    }
-    M5.Led.setColor(0, r, g, b);
-    M5.Led.display();
+    leds[0] = CHSV(hue, 255, 100);  // Full saturation, medium brightness
+    FastLED.show();
     delay(30);
   }
-  // Turn off LED after boot effect
-  M5.Led.setColor(0, 0, 0, 0);
-  M5.Led.display();
+  // Startup sequence: blink blue 3 times to verify LoRa/BLE
+  for (int i = 0; i < 3; i++) {
+    leds[0] = CRGB::Blue;
+    FastLED.show();
+    delay(300);
+    leds[0] = CRGB::Black;
+    FastLED.show();
+    delay(200);
+  }
+  // Steady green indicates ready and operational
+  leds[0] = CRGB::Green;
+  FastLED.show();
   
   M5Cardputer.Display.setTextColor(0xFFFF);
   M5Cardputer.Display.drawString("Civilization", 8, 8);
@@ -494,7 +507,7 @@ void setup() {
     detectFsPaths();
   }
   
-  // Initialize NVS for WiFi credential storage (works with M5 Launcher)
+  // Initialize NVS for persistent storage
   initNvs();
   
   g_clockBase = g_fsOk ? readU32(kClockPath) : 0;
@@ -502,20 +515,38 @@ void setup() {
 
   g_eng.reset(new Engine(randomSeed()));
   bool loaded = false;
-  if (g_fsOk) {
+  
+  // Try NVS first (works with M5 Launcher)
+  if (g_nvsOk) {
+    try {
+      Serial.println("Attempting to load existing game from NVS");
+      std::vector<uint8_t> nvsData;
+      if (loadGameFromNvs(nvsData)) {
+        loaded = g_eng->deserialize(nvsData);
+        if (loaded) {
+          Serial.println("Successfully loaded saved game from NVS");
+        }
+      }
+    } catch (...) {
+      Serial.println("Error loading save from NVS");
+    }
+  }
+  
+  // If NVS failed, try filesystem
+  if (!loaded && g_fsOk) {
     try {
       Serial.printf("Attempting to load existing game from %s\n", kSavePath);
       loaded = g_eng->loadFile(kSavePath);
       if (loaded) {
-        Serial.println("Successfully loaded saved game");
+        Serial.println("Successfully loaded saved game from filesystem");
       } else {
         Serial.println("No saved game found or failed to load - starting new game");
       }
     } catch (...) {
       Serial.println("Error loading save file");
     }
-  } else {
-    Serial.println("Filesystem not available - cannot load saved game");
+  } else if (!loaded) {
+    Serial.println("No saved game found - starting new game");
   }
   g_eng->log.sink = &g_alerts;
   if (g_fsOk) {
@@ -543,22 +574,21 @@ void setup() {
   g_mgr.reset(new RadioManager(policy));
   
   // Set up LED indicator for radio status changes
-  bool bleWasOnline = false, loraWasOnline = false;
-  g_mgr->onStatusChange = [&](const std::string& status) {
+  g_mgr->onStatusChange = [](const std::string& status) {
     bool bleNow = (status.find("Bluetooth") != std::string::npos);
     bool loraNow = (status.find("LoRa") != std::string::npos);
     
     // Blue flash when Bluetooth comes online
-    if (bleNow && !bleWasOnline) {
+    if (bleNow && !g_bleWasOnline) {
       ledBlueFlash();
     }
-    bleWasOnline = bleNow;
+    g_bleWasOnline = bleNow;
     
     // Blue flash when LoRa comes online
-    if (loraNow && !loraWasOnline) {
+    if (loraNow && !g_loraWasOnline) {
       ledBlueFlash();
     }
-    loraWasOnline = loraNow;
+    g_loraWasOnline = loraNow;
   };
   
   try {
@@ -583,21 +613,18 @@ void setup() {
   }
 
   // Start radio task on core 1 (game loop runs on core 0)
-  xTaskCreatePinnedToCore(radioTask, "radio", 4096, nullptr, 2, nullptr, 1);
+  g_radioMutex = xSemaphoreCreateMutex();
+  xTaskCreatePinnedToCore(radioTask, "radio", 16384, nullptr, 2, nullptr, 1);
 
   g_ui.reset(new Ui(*g_eng));
   g_ui->settings.sound = true;
   g_ui->settings.volume = 2;
+  g_ui->settings.ledNotifications = true;
   
-  // Load WiFi credentials from persistent storage
-  if (g_fsOk) {
-    std::string ssid, pass;
-    loadWifiCredentials(ssid, pass);
-    if (!ssid.empty()) {
-      g_ui->settings.wifiSsid = ssid;
-      g_ui->settings.wifiPassword = pass;
-    }
-  }
+  // Load persistent UI settings (LED notifications, sound, volume)
+  loadUiSettings(g_ui->settings);
+  
+
   if (!loaded) {
     // New game: choose a name. Use shorter timeout for the prompt.
     g_ui->promptName(true, true);
@@ -622,12 +649,19 @@ void triggerLed(LedPattern pattern, uint32_t durationMs = 3000) {
   g_ledQueue.push_back({pattern, durationMs, millis()});
 }
 
-// Update LED based on game state and radio status (using M5.Led RGB API)
+// Update LED based on game state and radio status (using FastLED)
 void updateLed(const RadioInfo& ri) {
   static uint32_t lastBlinkMs = 0;
   static bool ledState = false;
   
   uint32_t now = millis();
+  
+  // If LED notifications are disabled in settings, turn off LED completely
+  if (!g_ui->settings.ledNotifications) {
+    leds[0] = CRGB::Black;
+    FastLED.show();
+    return;
+  }
   
   // Check for queued LED notifications first
   if (!g_ledQueue.empty()) {
@@ -635,46 +669,30 @@ void updateLed(const RadioInfo& ri) {
     uint32_t elapsed = now - notif.startMs;
     
     if (elapsed >= notif.durationMs) {
-      // Notification complete, remove it and turn off LED
+      // Notification complete, remove it and return to steady green
       g_ledQueue.pop_front();
-      M5.Led.setColor(0, 0, 0, 0);
-      M5.Led.display();
+      leds[0] = CRGB::Green;
+      FastLED.show();
     } else {
-      // Execute the notification pattern using RGB colors
+      // Execute the notification pattern with solid colors for visibility
       switch (notif.pattern) {
         case LED_SOLID:
-          M5.Led.setColor(0, 0, 255, 0);  // Green solid for success
+          leds[0] = CRGB(0, 255, 0);  // Green solid
           break;
-        case LED_BLINK_FAST:  // Danger: fast blink red
-          if (now - lastBlinkMs > 150) {
-            ledState = !ledState;
-            M5.Led.setColor(0, ledState ? 255 : 0, 0, 0);  // Red blink
-            lastBlinkMs = now;
-          }
+        case LED_BLINK_FAST:  // Danger: solid red
+          leds[0] = CRGB(255, 0, 0);  // Red
           break;
-        case LED_BLINK_SLOW:  // Radio active: slow blink blue
-          if (now - lastBlinkMs > 500) {
-            ledState = !ledState;
-            M5.Led.setColor(0, 0, 0, ledState ? 255 : 0);  // Blue blink
-            lastBlinkMs = now;
-          }
+        case LED_BLINK_SLOW:  // Radio active: solid blue
+          leds[0] = CRGB(0, 0, 255);  // Blue
           break;
-        case LED_DOUBLE_BLINK:  // Milestone/Discovery - yellow double blink
-          if (elapsed < 200 || (elapsed > 400 && elapsed < 600)) {
-            M5.Led.setColor(0, 255, 255, 0);  // Yellow on
-          } else {
-            M5.Led.setColor(0, 0, 0, 0);  // Off
-          }
+        case LED_DOUBLE_BLINK:  // Milestone: solid yellow
+          leds[0] = CRGB(255, 255, 0);  // Yellow
           break;
-        case LED_TRIPLE_BLINK:  // Alliance - cyan triple blink
-          if (elapsed < 150 || (elapsed > 300 && elapsed < 450) || (elapsed > 600 && elapsed < 750)) {
-            M5.Led.setColor(0, 0, 255, 255);  // Cyan on
-          } else {
-            M5.Led.setColor(0, 0, 0, 0);  // Off
-          }
+        case LED_TRIPLE_BLINK:  // Alliance: solid cyan
+          leds[0] = CRGB(0, 255, 255);  // Cyan
           break;
       }
-      M5.Led.display();
+      FastLED.show();
       return;  // Don't fall through to default behavior
     }
   }
@@ -689,21 +707,14 @@ void updateLed(const RadioInfo& ri) {
     // Fast blink red for danger
     if (now - lastBlinkMs > 150) {
       ledState = !ledState;
-      M5.Led.setColor(0, ledState ? 255 : 0, 0, 0);
-      lastBlinkMs = now;
-    }
-  } else if (ri.lora || ri.ble) {
-    // Slow blink blue when radio is active
-    if (now - lastBlinkMs > 500) {
-      ledState = !ledState;
-      M5.Led.setColor(0, 0, 0, ledState ? 255 : 0);
+      leds[0] = ledState ? CRGB(255, 0, 0) : CRGB::Black;
       lastBlinkMs = now;
     }
   } else {
-    // Solid green for normal operation
-    M5.Led.setColor(0, 0, 128, 0);  // Dim green
+    // Steady green for normal operation
+    leds[0] = CRGB::Green;
   }
-  M5.Led.display();
+  FastLED.show();
 }
 
 void loop() {
@@ -717,8 +728,17 @@ void loop() {
   if (g_tickAcc > 10 * tickMs) g_tickAcc = 0;
 
   // Radio servicing is handled by the separate radio task on core 1
-  if (now - g_lastPoll >= 1000) { g_eng->poll(wall); g_lastPoll = now; }
-  for (auto& f : g_eng->takeOutbox()) g_mgr->send(f, now);
+  if (g_radioMutex) {
+    if (xSemaphoreTake(g_radioMutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+      try {
+        if (now - g_lastPoll >= 1000) { g_eng->poll(wall); g_lastPoll = now; }
+        for (auto& f : g_eng->takeOutbox()) g_mgr->send(f, now);
+      } catch (...) {
+        // Ignore exceptions in main loop radio handling
+      }
+      xSemaphoreGive(g_radioMutex);
+    }
+  }
 
   // Read GPS data less frequently to reduce overhead
   if (now - lastUpdateMs >= 200 && Serial2.available()) {
@@ -732,22 +752,24 @@ void loop() {
     g_ui->toast(e.kind, e.text, now);
     if (g_ui->settings.sound) playAlert(e.kind, g_ui->settings.volume);
     
-    // Trigger LED notifications based on event kind
-    switch (e.kind) {
-      case EventKind::Danger:
-        triggerLed(LED_BLINK_FAST, 5000);  // Fast blink for 5 seconds
-        break;
-      case EventKind::Milestone:
-        triggerLed(LED_DOUBLE_BLINK, 3000);  // Double blink for era changes/tech discoveries
-        break;
-      case EventKind::Discovery:
-        triggerLed(LED_TRIPLE_BLINK, 3000);  // Triple blink for new civilization discovered
-        break;
-      case EventKind::Alliance:
-        triggerLed(LED_DOUBLE_BLINK, 2000);  // Double blink for alliance events
-        break;
-      default:
-        break;  // Info events don't trigger LED
+    // Trigger LED notifications based on event kind (only if enabled in settings)
+    if (g_ui->settings.ledNotifications) {
+      switch (e.kind) {
+        case EventKind::Danger:
+          triggerLed(LED_BLINK_FAST, 5000);  // Fast blink for 5 seconds
+          break;
+        case EventKind::Milestone:
+          triggerLed(LED_DOUBLE_BLINK, 3000);  // Double blink for era changes/tech discoveries
+          break;
+        case EventKind::Discovery:
+          triggerLed(LED_TRIPLE_BLINK, 3000);  // Triple blink for new civilization discovered
+          break;
+        case EventKind::Alliance:
+          triggerLed(LED_DOUBLE_BLINK, 2000);  // Double blink for alliance events
+          break;
+        default:
+          break;  // Info events don't trigger LED
+      }
     }
   }
   // Update LED based on alerts and radio status
@@ -767,17 +789,37 @@ void loop() {
   }
   if (g_ui->takeSaveRequest()) {
     Serial.println("Save request received from UI");
+    // Serialize the game state
+    std::vector<uint8_t> saveData = g_eng->serialize();
+    
+    // Try NVS first (works with M5 Launcher)
+    bool saved = false;
+    if (g_nvsOk) {
+      saved = saveGameToNvs(saveData);
+    }
+    
+    // Also save to filesystem if available
     if (g_fsOk) {
-      bool saved = g_eng->saveFile(kSavePath);
-      if (saved) {
+      bool fsSaved = g_eng->saveFile(kSavePath);
+      if (fsSaved) {
         writeU32(kClockPath, wallSeconds());
-        Serial.println("Game saved successfully");
-      } else {
+        if (!saved) {
+          Serial.println("Game saved to filesystem successfully");
+          saved = true;
+        }
+      } else if (!saved) {
         Serial.printf("Failed to save game to %s\n", kSavePath);
       }
-    } else {
+    } else if (!saved) {
       Serial.println("Cannot save: filesystem not available");
     }
+    
+    if (saved) {
+      g_ui->toast(EventKind::Info, "Game saved", now);
+    } else {
+      g_ui->toast(EventKind::Danger, "Save failed", now);
+    }
+    
     g_alerts.q.clear();
   }
   // Handle chat send request
@@ -788,115 +830,31 @@ void loop() {
       g_ui->toast(EventKind::Info, "Message sent", now);
     }
   }
-  // Handle WiFi save trigger
-  if (g_ui->takeWifiSaveRequest()) {
-    bool saved = saveWifiCredentials(g_ui->settings.wifiSsid, g_ui->settings.wifiPassword);
-    if (!saved) {
-      g_ui->toast(EventKind::Danger, "Failed to save WiFi credentials", now);
+  // Handle UI settings save trigger (LED notifications, sound, volume)
+  if (g_ui->takeSettingsSaveRequest()) {
+    if (saveUiSettings(g_ui->settings)) {
+      g_ui->toast(EventKind::Info, "Settings saved", now);
     } else {
-      Serial.println("WiFi credentials saved successfully");
-    }
-    // Now test the connection
-    std::string ssid = g_ui->settings.wifiSsid;
-    std::string pass = g_ui->settings.wifiPassword;
-    
-    if (!ssid.empty()) {
-      M5Cardputer.Display.fillScreen(0);
-      M5Cardputer.Display.drawString("Testing WiFi connection...", 8, 8);
-      
-      // LED: slow blink while connecting
-      triggerLed(LED_BLINK_SLOW, 15000);
-      
-      // Attempt to connect
-      WiFi.mode(WIFI_STA);
-      WiFi.begin(ssid.c_str(), pass.c_str());
-      
-      int attempts = 0;
-      while (WiFi.status() != WL_CONNECTED && attempts < 30) {
-        delay(500);
-        attempts++;
-      }
-      
-      if (WiFi.status() == WL_CONNECTED) {
-        std::string msg = "Connected to WiFi: " + ssid;
-        M5Cardputer.Display.drawString(msg.c_str(), 8, 24);
-        g_ui->toast(EventKind::Info, msg, now);
-        // LED: solid on for success
-        triggerLed(LED_SOLID, 3000);
-      } else {
-        std::string msg = "Failed to connect to: " + ssid;
-        M5Cardputer.Display.drawString(msg.c_str(), 8, 24);
-        g_ui->toast(EventKind::Danger, msg, now);
-        // LED: fast blink for failure
-        triggerLed(LED_BLINK_FAST, 3000);
-      }
-      
-      WiFi.disconnect();
-    }
-    g_dirty = true;
-  }
-  
-  // Handle OTA update trigger
-  static bool otaInProgress = false;
-  if (!otaInProgress && g_ui->takeOtaUpdateRequest()) {
-    std::string ssid, pass;
-    loadWifiCredentials(ssid, pass);
-    
-    if (ssid.empty()) {
-      if (!g_nvsOk) {
-        g_ui->toast(EventKind::Danger, "NVS storage unavailable", now);
-      } else {
-        g_ui->toast(EventKind::Danger, "No WiFi SSID configured - set it in Settings", now);
-      }
-    } else {
-      OtaConfig config;
-      config.ssid = String(ssid.c_str());
-      config.password = String(pass.c_str());
-      g_ota.setConfig(config);
-      
-      otaInProgress = true;
-      M5Cardputer.Display.fillScreen(0);
-      M5Cardputer.Display.drawString("Checking for updates...", 8, 8);
-      
-      // LED: slow blink while checking for updates
-      triggerLed(LED_BLINK_SLOW, 30000);
-      
-      if (g_ota.startUpdate()) {
-        // Update successful - device will reboot automatically
-        std::string msg = "Update installed! Rebooting...";
-        M5Cardputer.Display.drawString(msg.c_str(), 8, 24);
-        g_ui->toast(EventKind::Info, msg, now);
-        // LED: fast blink during flashing (will reboot before this completes)
-        triggerLed(LED_BLINK_FAST, 10000);
-      } else {
-        // Update failed or no update available
-        String errMsg = g_ota.getError();
-        if (errMsg == "") {
-          std::string msg = "Already up to date";
-          M5Cardputer.Display.drawString(msg.c_str(), 8, 24);
-          g_ui->toast(EventKind::Info, msg, now);
-          // LED: solid on for success
-          triggerLed(LED_SOLID, 3000);
-        } else {
-          M5Cardputer.Display.drawString(errMsg, 8, 24);
-          g_ui->toast(EventKind::Danger, errMsg.c_str(), now);
-          // LED: fast blink for failure
-          triggerLed(LED_BLINK_FAST, 3000);
-        }
-      }
-      otaInProgress = false;
-      g_dirty = true;
+      g_ui->toast(EventKind::Danger, "Failed to save settings", now);
     }
   }
+
   
 
   
   if (quit) {                                              // there is no "exit" on a microcontroller: save, blank, and sleep until a key
-    if (g_fsOk) {
-      bool saved = g_eng->saveFile(kSavePath);
+    std::vector<uint8_t> saveData = g_eng->serialize();
+    bool saved = false;
+    
+    if (g_nvsOk) {
+      saved = saveGameToNvs(saveData);
+    }
+    
+    if (!saved && g_fsOk) {
+      saved = g_eng->saveFile(kSavePath);
       if (saved) {
         writeU32(kClockPath, wallSeconds());
-        Serial.println("Game saved on quit");
+        Serial.println("Game saved on quit to filesystem");
       } else {
         Serial.printf("Failed to save game on quit to %s\n", kSavePath);
       }
@@ -924,19 +882,28 @@ void loop() {
     ri.gpsFix = ri.gpsAlive && g_gps.fix().valid; ri.lat = g_gps.fix().lat; ri.lon = g_gps.fix().lon; ri.sats = g_gps.fix().sats;
     if (!ri.ble && !g_ble->lastError().empty()) ri.note = "Bluetooth: " + g_ble->lastError();
     else if (!ri.lora && !g_lora->lastError().empty()) ri.note = "LoRa: " + g_lora->lastError();
-    if (!g_note.empty()) ri.note += (ri.note.empty() ? "" : "  ") + g_note;
     g_ui->render(*g_canvas, now, wall, ri);
     present(*g_canvas);
   }
 
-  if (now - g_lastSave >= 60000 && g_fsOk) {
-    bool saved = g_eng->saveFile(kSavePath);
-    if (saved) {
-      writeU32(kClockPath, wall);
-      Serial.println("Auto-saved game");
-    } else {
-      Serial.printf("Failed to auto-save game to %s\n", kSavePath);
+  if (now - g_lastSave >= 60000) {
+    std::vector<uint8_t> saveData = g_eng->serialize();
+    bool saved = false;
+    
+    if (g_nvsOk) {
+      saved = saveGameToNvs(saveData);
     }
+    
+    if (!saved && g_fsOk) {
+      saved = g_eng->saveFile(kSavePath);
+      if (saved) {
+        writeU32(kClockPath, wall);
+        Serial.println("Auto-saved game to filesystem");
+      } else {
+        Serial.printf("Failed to auto-save game to %s\n", kSavePath);
+      }
+    }
+    
     g_lastSave = now;
   }
   delay(50);  // Reduced loop frequency to lower CPU load and improve responsiveness

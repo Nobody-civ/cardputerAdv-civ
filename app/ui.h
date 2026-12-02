@@ -28,8 +28,7 @@ struct RadioInfo {
 struct UiSettings {
   bool sound = true;
   int volume = 2;                    // 0..3
-  std::string wifiSsid;
-  std::string wifiPassword;
+  bool ledNotifications = true;      // LED notification toggle
   bool autoUpdate = false;
 };
 
@@ -43,9 +42,10 @@ class Ui {
   // Text entry (naming). While textMode() is true the platform should send typed characters through handleChar()
   // instead of mapping letters to navigation keys; Enter / Esc / Backspace / Tab still arrive through handleKey().
   void handleChar(char ch);
-  bool textMode() const { return mode_ == Mode::Name || mode_ == Mode::Code || mode_ == Mode::Chat || mode_ == Mode::WifiSsid || mode_ == Mode::WifiPass; }
+  bool textMode() const { return mode_ == Mode::Name || mode_ == Mode::Code || mode_ == Mode::Chat ; }
   void promptName(bool newGame, bool mandatory = false);   // open the naming screen. newGame = start over with that name
   bool takeSaveRequest() { bool r = saveReq_; saveReq_ = false; return r; }   // true once after a rename/reset: save now
+  bool takeSettingsSaveRequest() { bool r = settingsSaveReq_; settingsSaveReq_ = false; return r; }  // true once after settings change
   const std::string& nameBuffer() const { return nameBuf_; }
   const std::string& nameSuggestion() const { return suggestion_; }
   bool confirmingReset() const { return mode_ == Mode::ConfirmReset; }
@@ -68,19 +68,6 @@ class Ui {
   void triggerOtaUpdate();
   bool takeOtaUpdateRequest() { bool r = otaUpdateReq_; otaUpdateReq_ = false; return r; }
   
-  // WiFi test
-  void triggerWifiTest();
-  bool takeWifiTestRequest() { bool r = wifiTestReq_; wifiTestReq_ = false; return r; }
-  
-  // WiFi save
-  void triggerWifiSave();
-  bool takeWifiSaveRequest() { bool r = wifiSaveReq_; wifiSaveReq_ = false; return r; }
-  
-  // WiFi credentials
-  void promptWifiSsid();
-  void promptWifiPass();
-  const std::string& wifiSsidBuffer() const { return wifiSsidBuf_; }
-  const std::string& wifiPassBuffer() const { return wifiPassBuf_; }
 
   static std::string fmtNum(double v);                 // 1234 -> "1.2k", 2500000 -> "2.5M"
   static std::string fmtAgo(uint32_t seconds);         // "now", "5m", "3h", "2d"
@@ -102,8 +89,6 @@ class Ui {
   void drawName(Canvas& c, uint32_t nowMs);
   void drawCode(Canvas& c, uint32_t nowMs);
   void drawChat(Canvas& c, uint32_t nowMs);
-  void drawWifiSsid(Canvas& c, uint32_t nowMs);
-  void drawWifiPass(Canvas& c, uint32_t nowMs);
   UiAction handleCodeKey(Key k);
   UiAction handleChatKey(Key k);
   void newSuggestion();
@@ -112,10 +97,10 @@ class Ui {
 
   Engine& e_;
   std::deque<Toast> toasts_;
-  enum class Mode : uint8_t { Normal, ConfirmReset, Name, Code, Chat, WifiSsid, WifiPass };
+  enum class Mode : uint8_t { Normal, ConfirmReset, Name, Code, Chat };
   Mode mode_ = Mode::Normal;
-  std::string nameBuf_, suggestion_, codeBuf_, codeMsg_, chatBuf_, wifiSsidBuf_, wifiPassBuf_;
-  bool codeOk_ = false, chatSendReq_ = false, otaUpdateReq_ = false, wifiTestReq_ = false, wifiSaveReq_ = false;
+  std::string nameBuf_, suggestion_, codeBuf_, codeMsg_, chatBuf_;
+  bool codeOk_ = false, chatSendReq_ = false, otaUpdateReq_ = false, settingsSaveReq_ = false;
   uint32_t nowS_ = 0;
   bool nameNewGame_ = false, nameMandatory_ = false, saveReq_ = false;
   uint32_t suggestN_ = 0;
