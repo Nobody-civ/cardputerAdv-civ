@@ -1,5 +1,17 @@
 # Civ: Zero - Changelog
 
+## v2.1.2 - WiFi NTP & UI Fixes
+
+### Bug Fixes
+- Fixed cluttered "While You Were Away" popup - simplified to show only key info (era, population, tech, resources, events)
+- Fixed NTP time sync to use WiFi instead of HTTP for better reliability on M5 devices
+- Fixed WiFi setup UI - Ssid/Password settings now use proper text input instead of rename prompt
+- Fixed away summary not showing due to incorrect time comparison logic
+
+### Technical Notes
+- NTP sync uses raw UDP socket (port 123) to avoid HTTP overhead
+- Time drift calculation uses lastRtc value from save file for accuracy
+
 ## v2.0.0 - Civilization Renaissance
 
 ### New Era: The Modern World

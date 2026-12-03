@@ -762,34 +762,34 @@ void setup() {
       uint32_t wondersAfter = g_eng->wonders;
       uint32_t milestonesAfter = g_eng->milestones;
       
-      // Build summary
-      awaySummary = "While You Were Away\n\n";
-      awaySummary += "Turns processed: " + std::to_string(turnsProcessed) + "\n\n";
+      // Build simplified summary for small screen
+      awaySummary = "";
+      
+      // Era change (most important)
+      if (eraAfter > eraBefore) {
+        awaySummary += "Advanced to new era!\n";
+      }
       
       // Population change
       int popDiff = popAfter - popBefore;
       if (popDiff > 0) awaySummary += "+" + std::to_string(popDiff) + " population\n";
       else if (popDiff < 0) awaySummary += std::to_string(popDiff) + " population\n";
       
-      // Era change
-      if (eraAfter > eraBefore) {
-        awaySummary += "Advanced to new era!\n";
-      }
-      
       // Tech change
       int techDiff = techsAfter - techsBefore;
       if (techDiff > 0) {
-        awaySummary += "Learned " + std::to_string(techDiff) + " new technologies\n";
+        awaySummary += "Learned " + std::to_string(techDiff) + " new tech\n";
       }
       
-      // Resource changes
-      if (woodAfter > woodBefore) awaySummary += "+" + std::to_string((int)(woodAfter - woodBefore)) + " wood\n";
-      if (stoneAfter > stoneBefore) awaySummary += "+" + std::to_string((int)(stoneAfter - stoneBefore)) + " stone\n";
-      if (ironAfter > ironBefore) awaySummary += "+" + std::to_string((int)(ironAfter - ironBefore)) + " iron\n";
+      // Total resources gained (combined)
+      float totalRes = (woodAfter - woodBefore) + (stoneAfter - stoneBefore) + (ironAfter - ironBefore);
+      if (totalRes > 0) {
+        awaySummary += "+" + std::to_string((int)totalRes) + " total resources\n";
+      }
       
       // Chronicles added
       if (chroniclesAfter > chroniclesBefore) {
-        awaySummary += "" + std::to_string(chroniclesAfter - chroniclesBefore) + " historical events recorded\n";
+        awaySummary += std::to_string(chroniclesAfter - chroniclesBefore) + " events recorded\n";
       }
     }
   }
