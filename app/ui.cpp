@@ -628,7 +628,16 @@ void Ui::drawName(Canvas& c, uint32_t nowMs) {
   const int m = c.w() >= 300 ? 30 : 6, y0 = (c.h() - 82) / 2, x = m + 12, bw = c.w() - 2 * m - 24;
   c.rect(m, y0, c.w() - 2 * m, 82, col::panel);
   c.frame(m, y0, c.w() - 2 * m, 82, col::accent);
-  c.text(x, y0 + 6, nameNewGame_ ? "Name your people" : "Rename your people", col::text, Font::Big);
+  
+  // Determine prompt text based on context
+  std::string prompt = nameNewGame_ ? "Name your people" : "Rename your people";
+  if (tab == 5 && settingsMenuIdx_ == 5) {
+    prompt = "Enter WiFi SSID";
+  } else if (tab == 5 && settingsMenuIdx_ == 6) {
+    prompt = "Enter WiFi Password";
+  }
+  
+  c.text(x, y0 + 6, prompt, col::text, Font::Big);
   c.rect(x, y0 + 30, bw, 16, col::bg);
   c.frame(x, y0 + 30, bw, 16, col::line);
   if (nameBuf_.empty()) c.text(x + 4, y0 + 32, suggestion_, col::dim);
