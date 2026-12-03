@@ -63,9 +63,17 @@ static SemaphoreHandle_t g_radioMutex = nullptr;
 
 uint32_t g_clockBase = 0, g_clockBaseMs = 0;
 
-// Get time in microseconds (resets on reboot)
+// Get time in microseconds (persists across reboots via ESP32-S3 RTC)
+#ifdef ESP_IDF_VERSION_MAJOR
+extern "C" uint64_t esp_rtc_get_time_us(void);
+#endif
+
 uint64_t getRtcTime() {
+#ifdef ESP_IDF_VERSION_MAJOR
+    return esp_rtc_get_time_us();
+#else
     return (uint64_t)millis() * 1000;
+#endif
 }
 
 // Convert RTC time to seconds for wall clock display
