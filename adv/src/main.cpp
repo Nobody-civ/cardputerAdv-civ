@@ -50,6 +50,10 @@ CRGB leds[1];
 static bool g_bleWasOnline = false;
 static bool g_loraWasOnline = false;
 
+// Charging state for x4 progress feature
+static bool g_isCharging = false;
+static bool g_batterySaver = false;
+
 // Mutex to protect shared state between radio task and main loop
 static SemaphoreHandle_t g_radioMutex = nullptr;
 
@@ -189,6 +193,47 @@ bool loadGameFromNvs(std::vector<uint8_t>& data) {
   return true;
 }
 
+// Clock timestamp persistence
+bool saveClockToNvs(uint32_t timestamp) {
+  if (!g_nvsOk) return false;
+  
+  nvs_handle_t handle;
+  esp_err_t err = nvs_open(kNvsNamespace, NVS_READWRITE, &handle);
+  if (err != ESP_OK) {
+    Serial.printf("NVS open failed: %d\n", err);
+    return false;
+  }
+  
+  err = nvs_set_u32(handle, "clock", timestamp);
+  if (err == ESP_OK) {
+    err = nvs_commit(handle);
+  }
+  nvs_close(handle);
+  
+  return err == ESP_OK;
+}
+
+bool loadClockFromNvs(uint32_t& timestamp) {
+  if (!g_nvsOk) return false;
+  
+  nvs_handle_t handle;
+  esp_err_t err = nvs_open(kNvsNamespace, NVS_READONLY, &handle);
+  if (err != ESP_OK) {
+    Serial.printf("NVS open failed: %d\n", err);
+    return false;
+  }
+  
+  err = nvs_get_u32(handle, "clock", &timestamp);
+  nvs_close(handle);
+  
+  if (err != ESP_OK) {
+    Serial.printf("NVS get clock failed: %d\n", err);
+    return false;
+  }
+  
+  return true;
+}
+
 // UI settings persistence (LED notifications, sound, volume)
 bool saveUiSettings(const UiSettings& s) {
   if (!g_nvsOk) return false;
@@ -215,6 +260,12 @@ bool saveUiSettings(const UiSettings& s) {
   if (err == ESP_OK) {
     // Save volume as u8
     err = nvs_set_u8(handle, "vol", static_cast<uint8_t>(s.volume));
+  }
+  
+  // Save batterySaver as u8
+  uint8_t bs = s.batterySaver ? 1 : 0;
+  if (err == ESP_OK) {
+    err = nvs_set_u8(handle, "bsaver", bs);
   }
   
   if (err == ESP_OK) {
@@ -253,6 +304,12 @@ void loadUiSettings(UiSettings& s) {
   err = nvs_get_u8(handle, "vol", &vol);
   if (err == ESP_OK) {
     s.volume = vol;
+  }
+  
+  uint8_t bs;
+  err = nvs_get_u8(handle, "bsaver", &bs);
+  if (err == ESP_OK) {
+    s.batterySaver = bs != 0;
   }
   
   nvs_close(handle);
@@ -510,7 +567,16 @@ void setup() {
   // Initialize NVS for persistent storage
   initNvs();
   
-  g_clockBase = g_fsOk ? readU32(kClockPath) : 0;
+  g_clockBase = 0;
+  if (g_fsOk) {
+    g_clockBase = readU32(kClockPath);
+  }
+  if (g_clockBase == 0) {
+    uint32_t nvsClock;
+    if (loadClockFromNvs(nvsClock)) {
+      g_clockBase = nvsClock;
+    }
+  }
   g_clockBaseMs = millis();
 
   g_eng.reset(new Engine(randomSeed()));
@@ -556,12 +622,83 @@ void setup() {
       Serial.println("Error loading update");
     }
   }
-  uint32_t wall = wallSeconds(), last = g_fsOk ? readU32(kClockPath) : 0;
+  uint32_t wall = wallSeconds();
+  uint32_t last = 0;
+  if (g_fsOk) {
+    last = readU32(kClockPath);
+  }
+  if (last == 0) {
+    uint32_t nvsClock;
+    if (loadClockFromNvs(nvsClock)) {
+      last = nvsClock;
+    }
+  }
+  bool didCatchUp = false;
+  std::string awaySummary;
   if (loaded && last && wall > last && M5.Rtc.isEnabled()) {
     // Limit catch-up to avoid long delays on first boot after extended downtime
     uint32_t elapsed = wall - last;
     if (elapsed > 86400 * 7) elapsed = 86400;  // Cap at 1 day of catch-up
-    g_eng->catchUp(elapsed, kSecondsPerTick);
+    
+    // Capture state before catch-up
+    int popBefore = g_eng->civ.pop();
+    int techsBefore = g_eng->civ.techsKnown();
+    int eraBefore = g_eng->civ.eraIdx();
+    float woodBefore = g_eng->civ.res[WOOD];
+    float stoneBefore = g_eng->civ.res[STONE];
+    float ironBefore = g_eng->civ.res[METAL];
+    float foodBefore = g_eng->civ.res[FOOD];
+    int chroniclesBefore = g_eng->chronicle.size();
+    uint32_t wondersBefore = g_eng->wonders;
+    uint32_t milestonesBefore = g_eng->milestones;
+    
+    uint32_t turnsProcessed = g_eng->catchUp(elapsed, kSecondsPerTick);
+    
+    if (turnsProcessed > 0) {
+      didCatchUp = true;
+      
+      // Capture state after catch-up
+      int popAfter = g_eng->civ.pop();
+      int techsAfter = g_eng->civ.techsKnown();
+      int eraAfter = g_eng->civ.eraIdx();
+      float woodAfter = g_eng->civ.res[WOOD];
+      float stoneAfter = g_eng->civ.res[STONE];
+      float ironAfter = g_eng->civ.res[METAL];
+      float foodAfter = g_eng->civ.res[FOOD];
+      int chroniclesAfter = g_eng->chronicle.size();
+      uint32_t wondersAfter = g_eng->wonders;
+      uint32_t milestonesAfter = g_eng->milestones;
+      
+      // Build summary
+      awaySummary = "While You Were Away\n\n";
+      awaySummary += "Turns processed: " + std::to_string(turnsProcessed) + "\n\n";
+      
+      // Population change
+      int popDiff = popAfter - popBefore;
+      if (popDiff > 0) awaySummary += "+" + std::to_string(popDiff) + " population\n";
+      else if (popDiff < 0) awaySummary += std::to_string(popDiff) + " population\n";
+      
+      // Era change
+      if (eraAfter > eraBefore) {
+        awaySummary += "Advanced to new era!\n";
+      }
+      
+      // Tech change
+      int techDiff = techsAfter - techsBefore;
+      if (techDiff > 0) {
+        awaySummary += "Learned " + std::to_string(techDiff) + " new technologies\n";
+      }
+      
+      // Resource changes
+      if (woodAfter > woodBefore) awaySummary += "+" + std::to_string((int)(woodAfter - woodBefore)) + " wood\n";
+      if (stoneAfter > stoneBefore) awaySummary += "+" + std::to_string((int)(stoneAfter - stoneBefore)) + " stone\n";
+      if (ironAfter > ironBefore) awaySummary += "+" + std::to_string((int)(ironAfter - ironBefore)) + " iron\n";
+      
+      // Chronicles added
+      if (chroniclesAfter > chroniclesBefore) {
+        awaySummary += "" + std::to_string(chroniclesAfter - chroniclesBefore) + " historical events recorded\n";
+      }
+    }
   }
   if (!loaded) {
     g_eng->log.emitf(EventKind::Info, "A new people awaken in the Stone Age: %s", g_eng->civ.name.c_str());
@@ -572,10 +709,11 @@ void setup() {
   RadioPolicy policy; policy.mode = RadioMode::LoraPlusBle;
   policy.probeEveryMs = 5000;  // Probe every 5 seconds to minimize overhead
   g_mgr.reset(new RadioManager(policy));
+  g_batterySaver = false;
   
   // Set up LED indicator for radio status changes
   g_mgr->onStatusChange = [](const std::string& status) {
-    bool bleNow = (status.find("Bluetooth") != std::string::npos);
+    bool bleNow = (status.find("BLE") != std::string::npos);
     bool loraNow = (status.find("LoRa") != std::string::npos);
     
     // Blue flash when Bluetooth comes online
@@ -624,7 +762,14 @@ void setup() {
   // Load persistent UI settings (LED notifications, sound, volume)
   loadUiSettings(g_ui->settings);
   
-
+  // Show "While You Were Away" summary if we did catch-up
+  if (didCatchUp && !awaySummary.empty()) {
+    // Emit the full summary to the log so user can read it in the Log tab
+    g_eng->log.emitf(EventKind::Info, awaySummary.c_str());
+    // Also show a brief toast
+    g_ui->toast(EventKind::Info, "While you were away: summary in Log tab", wall);
+  }
+  
   if (!loaded) {
     // New game: choose a name. Use shorter timeout for the prompt.
     g_ui->promptName(true, true);
@@ -720,7 +865,79 @@ void updateLed(const RadioInfo& ri) {
 void loop() {
   uint32_t now = millis(), wall = wallSeconds();
   if (now - lastUpdateMs >= 200) { M5Cardputer.update(); lastUpdateMs = now; }
-  const uint32_t tickMs = kSecondsPerTick * 1000u;
+  
+  // Detect charging state and battery level (update every second)
+  static uint32_t lastChargeCheck = 0;
+  static int lastBatteryPct = -1;
+  static bool prevCharging = false;
+  if (now - lastChargeCheck >= 1000) {
+    lastChargeCheck = now;
+    try {
+      // Try multiple methods to detect charging
+      bool rawCharging = M5Cardputer.Power.isCharging();
+      int batteryPct = M5Cardputer.Power.getBatteryLevel();
+      
+      // Use hysteresis to prevent rapid toggling
+      // Battery at 100% is treated as charging (plugged in) for x4 progress
+      bool effectiveCharging = rawCharging || (batteryPct >= 0 && batteryPct == 100);
+      
+      if (!g_isCharging && effectiveCharging) {
+        g_isCharging = true;
+      } else if (g_isCharging && batteryPct >= 0 && batteryPct < 100 && !rawCharging) {
+        // Only clear if battery dropped AND API says not charging
+        g_isCharging = false;
+      }
+      
+      lastBatteryPct = batteryPct;
+      if (g_isCharging != prevCharging) {
+        Serial.printf("Power: charging changed to %d (battery=%d)\n", g_isCharging, batteryPct);
+        prevCharging = g_isCharging;
+      }
+      
+      // Auto-enable battery saver at 20% battery (if not already enabled)
+      if (batteryPct >= 0 && batteryPct <= 20 && !g_ui->settings.batterySaver) {
+        g_ui->settings.batterySaver = true;
+        g_ui->toast(EventKind::Info, "Battery saver auto-enabled (low battery)", now);
+        g_ui->triggerSettingsSave();
+      }
+      
+      // Screen dimming when battery saver is active
+      if (g_ui->settings.batterySaver) {
+        M5Cardputer.Display.setBrightness(128);  // 50% brightness
+      } else {
+        M5Cardputer.Display.setBrightness(255);  // Full brightness
+      }
+    } catch (...) {
+      g_isCharging = false;
+      Serial.println("Power API exception");
+    }
+  }
+  
+  // Battery saver: switch to BLE-only mode when enabled
+  if (g_ui->settings.batterySaver != g_batterySaver) {
+    g_batterySaver = g_ui->settings.batterySaver;
+    if (g_batterySaver) {
+      // BLE only for battery saving
+      RadioPolicy bsPolicy;
+      bsPolicy.mode = RadioMode::BleOnly;
+      g_mgr->setPolicy(bsPolicy);
+      Serial.println("Battery saver: switched to BLE-only mode");
+    } else {
+      // Restore normal mode
+      RadioPolicy policy;
+      policy.mode = RadioMode::LoraPlusBle;
+      policy.probeEveryMs = 5000;
+      g_mgr->setPolicy(policy);
+      Serial.println("Battery saver off: restored LoRa+BLE mode");
+    }
+  }
+  
+  // x4 progress when charging, 1x normally
+  uint32_t tickMs = kSecondsPerTick * 1000u;
+  if (g_isCharging) {
+    tickMs = tickMs / 4;
+  }
+  
   g_tickAcc += now - g_lastMs; g_lastMs = now;
   bool ticked = false;
   for (int i = 0; g_tickAcc >= tickMs && i < 10; i++) { g_eng->tick(); g_tickAcc -= tickMs; ticked = true; }
@@ -796,6 +1013,9 @@ void loop() {
     bool saved = false;
     if (g_nvsOk) {
       saved = saveGameToNvs(saveData);
+      if (saved) {
+        saveClockToNvs(wallSeconds());
+      }
     }
     
     // Also save to filesystem if available
@@ -803,6 +1023,7 @@ void loop() {
       bool fsSaved = g_eng->saveFile(kSavePath);
       if (fsSaved) {
         writeU32(kClockPath, wallSeconds());
+        saveClockToNvs(wallSeconds());
         if (!saved) {
           Serial.println("Game saved to filesystem successfully");
           saved = true;
@@ -848,12 +1069,16 @@ void loop() {
     
     if (g_nvsOk) {
       saved = saveGameToNvs(saveData);
+      if (saved) {
+        saveClockToNvs(wallSeconds());
+      }
     }
     
     if (!saved && g_fsOk) {
       saved = g_eng->saveFile(kSavePath);
       if (saved) {
         writeU32(kClockPath, wallSeconds());
+        saveClockToNvs(wallSeconds());
         Serial.println("Game saved on quit to filesystem");
       } else {
         Serial.printf("Failed to save game on quit to %s\n", kSavePath);
@@ -873,10 +1098,11 @@ void loop() {
     RadioInfo ri;
     ri.status = g_mgr->status(); ri.lora = g_mgr->active(RadioKind::Lora); ri.ble = g_mgr->active(RadioKind::Ble);
     ri.droppedFrames = g_mgr->dropped();
-    // Read battery level
+    // Read battery level and use corrected charging state
     try {
       int pct = M5Cardputer.Power.getBatteryLevel();
       if (pct >= 0 && pct <= 100) ri.batteryPct = pct;
+      ri.isCharging = g_isCharging;  // Use corrected value from main loop
     } catch (...) {}
     ri.gpsAlive = now - g_gpsLastByte < 5000 && g_gpsLastByte != 0;
     ri.gpsFix = ri.gpsAlive && g_gps.fix().valid; ri.lat = g_gps.fix().lat; ri.lon = g_gps.fix().lon; ri.sats = g_gps.fix().sats;
@@ -892,12 +1118,16 @@ void loop() {
     
     if (g_nvsOk) {
       saved = saveGameToNvs(saveData);
+      if (saved) {
+        saveClockToNvs(wall);
+      }
     }
     
     if (!saved && g_fsOk) {
       saved = g_eng->saveFile(kSavePath);
       if (saved) {
         writeU32(kClockPath, wall);
+        saveClockToNvs(wall);
         Serial.println("Auto-saved game to filesystem");
       } else {
         Serial.printf("Failed to auto-save game to %s\n", kSavePath);

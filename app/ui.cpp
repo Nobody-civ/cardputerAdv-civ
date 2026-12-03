@@ -1,5 +1,6 @@
 #include "ui.h"
 #include "scene.h"
+#include "../core/wonders.h"
 #include <algorithm>
 #include <cmath>
 
@@ -133,7 +134,16 @@ UiAction Ui::handleKey(Key k) {
   if (mode_ == Mode::Code) return handleCodeKey(k);
   if (mode_ == Mode::Chat) return handleChatKey(k);
   if (mode_ == Mode::ConfirmReset) {
-    if (k == Key::Enter) promptName(true); else mode_ = Mode::Normal;
+    if (k == Key::Enter) {
+      resetConfirmCount_++;
+      if (resetConfirmCount_ >= 2) {
+        resetConfirmCount_ = 0;
+        promptName(true);
+      }
+    } else {
+      resetConfirmCount_ = 0;
+      mode_ = Mode::Normal;
+    }
     return UiAction::None;
   }
   if (confirmQuit_) {
@@ -147,7 +157,7 @@ UiAction Ui::handleKey(Key k) {
       break;
     case Key::Backspace: case Key::Q: confirmQuit_ = true; break;
     case Key::N: if (tab == 3) promptName(false); break;
-    case Key::R: if (tab == 3) mode_ = Mode::ConfirmReset; break;
+
     case Key::K: if (tab == 3) { mode_ = Mode::Code; codeBuf_.clear(); codeMsg_.clear(); } break;
     case Key::V: if (tab == 3) promptChat(); break;
 
@@ -166,10 +176,13 @@ UiAction Ui::handleKey(Key k) {
     case Key::Down:
       if (tab == 1) peerSel_ = std::min(std::max(0, static_cast<int>(e_.dip.peers.size()) - 1), peerSel_ + 1);
       else if (tab == 2) logScroll_ = std::min(std::max(0, static_cast<int>(e_.log.events.size()) - 1), logScroll_ + 1);
-      else if (tab == 5) settingsMenuIdx_ = std::min(3, settingsMenuIdx_ + 1);
+      else if (tab == 5) settingsMenuIdx_ = std::min(6, settingsMenuIdx_ + 1);
       break;
     case Key::Enter:
-      if (tab == 5) {
+      if (tab == 2) {
+        // Switch Log sub-tab
+        logTab_ = (logTab_ + 1) % 3;
+      } else if (tab == 5) {
         switch (settingsMenuIdx_) {
           case 0: // Sound toggle
             settings.sound = !settings.sound;
@@ -181,13 +194,22 @@ UiAction Ui::handleKey(Key k) {
             toast(EventKind::Info, "LED Alerts " + std::string(settings.ledNotifications ? "on" : "off"), 0);
             settingsSaveReq_ = true;
             break;
-          case 2: // Volume (use left/right to adjust)
+          case 2: // Battery Saver toggle
+            settings.batterySaver = !settings.batterySaver;
+            toast(EventKind::Info, "Battery Saver " + std::string(settings.batterySaver ? "on" : "off"), 0);
+            settingsSaveReq_ = true;
+            break;
+          case 3: // Volume (use left/right to adjust)
+            break;
+          case 6: // Reset Progress
+            resetConfirmCount_ = 0;
+            mode_ = Mode::ConfirmReset;
             break;
         }
       }
       break;
     case Key::Left:
-      if (tab == 5 && settingsMenuIdx_ == 2) {
+      if (tab == 5 && settingsMenuIdx_ == 3) {
         settings.volume = std::max(0, settings.volume - 1);
         toast(EventKind::Info, "Volume: " + std::to_string(settings.volume), 0);
         settingsSaveReq_ = true;
@@ -196,7 +218,7 @@ UiAction Ui::handleKey(Key k) {
       }
       break;
     case Key::Right:
-      if (tab == 5 && settingsMenuIdx_ == 2) {
+      if (tab == 5 && settingsMenuIdx_ == 3) {
         settings.volume = std::min(3, settings.volume + 1);
         toast(EventKind::Info, "Volume: " + std::to_string(settings.volume), 0);
         settingsSaveReq_ = true;
@@ -220,14 +242,21 @@ void Ui::drawHeader(Canvas& c, const RadioInfo& r) {
   c.hline(0, 15, c.w(), col::line);
   // Left: civ name
   c.text(4, 1, Canvas::fit(e_.civ.name, c.w() / 3 - 6), col::text);
-  // Center: battery status
+  // Center: battery status with charging indicator
   std::string battStr;
   uint16_t battCol = col::text;
   if (r.batteryPct >= 0) {
     battStr = "Bat:" + std::to_string(r.batteryPct) + "%";
-    if (r.batteryPct <= 20) battCol = col::bad;
-    else if (r.batteryPct <= 50) battCol = col::warn;
-    else battCol = col::good;
+    if (r.isCharging) {
+      battStr += " x4";
+      battCol = col::good;
+    } else if (r.batteryPct <= 20) {
+      battCol = col::bad;
+    } else if (r.batteryPct <= 50) {
+      battCol = col::warn;
+    } else {
+      battCol = col::good;
+    }
   } else {
     battStr = "Bat:?";
     battCol = col::dim;
@@ -288,6 +317,12 @@ void Ui::drawCiv(Canvas& c, uint32_t nowMs) {
   const bool tight = c.h() < 150;
   const int st = tight ? 11 : 13;
   const int top = 17, bottom = c.h() - 15;                 // between header and tab bar
+  // Calculate active effects count for layout
+  int effectLines = 0;
+  if (e_.goldenLeft > 0) effectLines++;
+  if (e_.dip.dreadUntilS > nowS_) effectLines++;
+  if (e_.fx.id != 0 && e_.fx.untilS > nowS_) effectLines++;
+  int effectSpace = effectLines > 0 ? effectLines * 10 + 4 : 0;
   const int stats = st * 4 + 2;                            // techs, pop, resources, research
   const int eraRow = tight ? st : 20;
   int y = top;
@@ -303,7 +338,7 @@ void Ui::drawCiv(Canvas& c, uint32_t nowMs) {
   c.textRight(c.w() - 6, y + (tight ? 0 : 3), b, col::dim);
   y += eraRow;
   // the living scene fills whatever height is left
-  int sceneH = std::min(64, bottom - y - stats);
+  int sceneH = std::min(64, bottom - y - stats - effectSpace);
   if (sceneH >= 30) { if (sealed) drawScript(c, 4, y, c.w() - 8, sceneH, e_.sealedEra.script, nowMs); else if (collective) drawScript(c, 4, y, c.w() - 8, sceneH, collectiveScript(), nowMs); else drawScene(c, 4, y, c.w() - 8, sceneH, v.eraIdx(), nowMs, v.id, v.pop()); c.frame(3, y - 1, c.w() - 6, sceneH + 2, col::line); y += sceneH + 3; }
   const int bx = 78;
   int known = v.techsKnown();
@@ -320,12 +355,30 @@ void Ui::drawCiv(Canvas& c, uint32_t nowMs) {
   c.bar(bx + 22, y + 4, std::max(20, popBar), 6, v.popf / std::max(1.f, v.popCap()), v.starving ? col::bad : col::good);
   y += st;
   static const uint16_t rc[] = {col::food, col::wood, col::stone, col::metal, col::know};
+  static const char* rnames[] = {"Fod", "Wod", "Stn", "Met", "Kno"};
   const int cell = (c.w() - 8) / RES_COUNT;
   for (int r = 0; r < RES_COUNT; r++) {
-    std::string t = std::string(1, resName(r)[0]) + fmtNum(v.res[r]);
+    std::string t = std::string(rnames[r]) + " " + fmtNum(v.res[r]);
     c.text(4 + r * cell, y, t, rc[r]);
   }
   y += st;
+  // Show active effects (Golden Age, Dread, Sky events)
+  std::vector<std::pair<std::string, uint16_t>> effects;
+  if (e_.goldenLeft > 0) effects.push_back({"Golden Age", col::gold});
+  if (e_.dip.dreadUntilS > nowS_) effects.push_back({"Red Dawn", col::bad});
+  if (e_.fx.id != 0 && e_.fx.untilS > nowS_) {
+    const char* fxName = e_.fx.id == 1 ? "Meteor Shower" : e_.fx.id == 2 ? "Eclipse" : e_.fx.id == 3 ? "Aurora" : "Comet";
+    effects.push_back({std::string(fxName), col::accent});
+  }
+  if (!effects.empty()) {
+    y += 2;
+    for (const auto& eff : effects) {
+      c.text(6, y, "* " + eff.first, eff.second);
+      y += 10;
+    }
+    y += 2;
+  }
+  
   std::string research = sealed ? (e_.sealedEra.lines.size() > 2 ? e_.sealedEra.lines[2] : std::string()) : collective ? std::string("You are one with the whole.") : v.targetTech >= 0 ? std::string("Researching ") + techDef(v.targetTech).name : "Choosing next goal...";
   c.text(6, y, Canvas::fit(research, c.w() - 12), col::gold);
 }
@@ -377,23 +430,110 @@ void Ui::drawPeers(Canvas& c, uint32_t nowS) {
 }
 
 void Ui::drawLog(Canvas& c) {
-  const auto& ev = e_.log.events;
-  if (ev.empty()) { c.text(10, 40, "Nothing has happened yet.", col::dim); return; }
-  int y = 18;
-  int idx = static_cast<int>(ev.size()) - 1 - logScroll_;
-  const int bottom = c.h() - 16;
-  while (idx >= 0 && y < bottom) {
-    const Event& e = ev[idx--];
-    std::string prefix = e.whileAway ? "~ " : "";
-    auto lines = wrap(prefix + e.text, (c.w() - 20) / 6);
-    for (size_t i = 0; i < lines.size() && y < bottom - 8; i++) {
-      if (i == 0) c.rect(3, y + 3, 4, 7, kindColor(e.kind));
-      c.text(11, y, lines[i], e.kind == EventKind::Info ? col::dim : col::text);
-      y += 12;
-    }
-    y += 1;
+  // Draw tab strip
+  const int tabW = c.w() / 3;
+  const char* tabNames[] = {"Events", "Chronicle", "Wonders"};
+  for (int i = 0; i < 3; i++) {
+    uint16_t bg = (i == logTab_) ? col::accent : col::panel;
+    uint16_t fg = (i == logTab_) ? col::bg : col::dim;
+    c.rect(i * tabW, 18, tabW - 1, 14, bg);
+    c.text(i * tabW + 4, 19, tabNames[i], fg);
   }
-  if (logScroll_ > 0) c.textRight(c.w() - 4, 18, "^ newer", col::dim);
+  
+  int y = 36;
+  const int bottom = c.h() - 16;
+  
+  if (logTab_ == 0) {
+    // Events tab - show recent events
+    const auto& ev = e_.log.events;
+    if (ev.empty()) {
+      c.text(10, 50, "No events yet.", col::dim);
+      return;
+    }
+    int showCount = std::min((int)ev.size(), 5);
+    for (int i = showCount - 1; i >= 0 && y < bottom - 8; i--) {
+      try {
+        const Event& e = ev[ev.size() - showCount + i];
+        std::string prefix = e.whileAway ? "~ " : "";
+        std::string text = e.text;
+        if (text.size() > 80) text = text.substr(0, 80) + "...";
+        bool hasContent = false;
+        for (auto& ch : text) {
+          if (ch == '\0' || ch < ' ' || ch > '~') ch = ' ';
+          if (ch != ' ') hasContent = true;
+        }
+        if (!hasContent) text = "(no details)";
+        size_t cols = (c.w() - 20) / 6;
+        if (cols < 10) cols = 10;
+        auto lines = wrap(prefix + text, cols);
+        for (size_t li = 0; li < lines.size() && y < bottom - 8; li++) {
+          if (li == 0) c.rect(3, y + 3, 4, 7, kindColor(e.kind));
+          c.text(11, y, lines[li], e.kind == EventKind::Info ? col::dim : col::text);
+          y += 12;
+        }
+        y += 1;
+      } catch (...) {
+        c.text(6, y, "[corrupted]", col::bad);
+        y += 12;
+      }
+    }
+  } else if (logTab_ == 1) {
+    // Chronicle tab - show great moments
+    const auto& chrono = e_.chronicle;
+    if (chrono.empty()) {
+      c.text(10, 50, "No chronicle entries yet.", col::dim);
+      return;
+    }
+    int chronoCount = static_cast<int>(chrono.size());
+    int start = std::max(0, chronoCount - 3 - logScroll_);
+    int end = std::min(start + 3, chronoCount);
+    for (int i = start; i < end && y < bottom - 20; i++) {
+      try {
+        const Engine::ChronEntry& ce = chrono[i];
+        std::string text = ce.text;
+        if (text.size() > 100) text = text.substr(0, 100) + "...";
+        for (auto& ch : text) {
+          if (ch == '\0' || ch < ' ' || ch > '~') ch = ' ';
+        }
+        char yearBuf[16];
+        int year = ce.year;
+        std::snprintf(yearBuf, sizeof yearBuf, year < 0 ? "%d BC" : "%d AD", year < 0 ? -year : year);
+        std::string entryText(yearBuf);
+        entryText += " - ";
+        entryText += text;
+        size_t cols = static_cast<size_t>((c.w() - 20) / 6);
+        if (cols < 10) cols = 10;
+        auto lines = wrap(entryText, cols);
+        for (size_t li = 0; li < lines.size() && y < bottom - 8; li++) {
+          if (li == 0) c.rect(3, y + 3, 4, 7, col::gold);
+          c.text(11, y, lines[li], col::text);
+          y += 12;
+        }
+        y += 1;
+      } catch (...) {
+        c.text(6, y, "[corrupted]", col::bad);
+        y += 12;
+      }
+    }
+  } else if (logTab_ == 2) {
+    // Wonders tab - show built wonders
+    int y2 = y;
+    c.text(6, y2, "Wonders built:", col::gold);
+    y2 += 12;
+    bool anyBuilt = false;
+    for (int i = 0; i < 8 && y2 < bottom - 8; i++) {
+      if (e_.wonders & (1 << i)) {
+        const char* name = wonderDef(i).name;
+        c.text(6, y2, "* ", col::gold);
+        c.text(14, y2, name, col::text);
+        anyBuilt = true;
+        y2 += 12;
+      }
+    }
+    if (!anyBuilt) {
+      c.text(6, y2, "No wonders built yet.", col::dim);
+    }
+  }
 }
 
 void Ui::drawRadio(Canvas& c, const RadioInfo& r) {
@@ -412,9 +552,9 @@ void Ui::drawRadio(Canvas& c, const RadioInfo& r) {
   row("Sound", settings.sound ? std::string("on, volume ") + std::to_string(settings.volume) : "muted", settings.sound ? col::text : col::dim);
   if (e_.upd.version) row("Balance pack", "v" + std::to_string(e_.upd.version), col::text);
   if (!r.note.empty()) { y += 2; size_t n = 0; for (auto& l : wrap(r.note, (c.w() - 16) / 6)) { if (tight && n++ >= 1) break; c.text(8, y, l, col::warn); y += 12; } }
-  if (tight) c.text(6, c.h() - 27, "N name R reset K code V chat M mute", col::dim);
+  if (tight) c.text(6, c.h() - 27, "N name K code V chat M mute", col::dim);
   else {
-    c.text(8, c.h() - 42, "N rename   R reset   K enter code", col::dim);
+    c.text(8, c.h() - 42, "N rename   K enter code", col::dim);
     c.text(8, c.h() - 28, "V chat     M mute   F/X volume", col::dim);
   }
 }
@@ -435,10 +575,17 @@ void Ui::drawReset(Canvas& c) {
   const int m = c.w() >= 300 ? 30 : 6, y0 = (c.h() - 82) / 2, x = m + 16;
   c.rect(m, y0, c.w() - 2 * m, 82, col::panel);
   c.frame(m, y0, c.w() - 2 * m, 82, col::bad);
-  c.text(x, y0 + 6, "Reset civilization?", col::text, Font::Big);
-  c.text(x, y0 + 32, "All progress and peers are lost.", col::dim);
-  c.text(x, y0 + 45, "You name the new people next.", col::dim);
-  c.text(x, y0 + 64, "Enter = continue  other = cancel", col::warn);
+  
+  if (resetConfirmCount_ == 0) {
+    c.text(x, y0 + 6, "Reset civilization?", col::text, Font::Big);
+    c.text(x, y0 + 32, "All progress and peers are lost.", col::dim);
+    c.text(x, y0 + 45, "Press Enter to confirm.", col::warn);
+  } else {
+    c.text(x, y0 + 6, "Are you REALLY sure?", col::text, Font::Big);
+    c.text(x, y0 + 32, "This cannot be undone!", col::dim);
+    c.text(x, y0 + 45, "Press Enter again to reset.", col::bad);
+  }
+  c.text(x, y0 + 64, "Any other key = cancel", col::warn);
 }
 
 void Ui::drawName(Canvas& c, uint32_t nowMs) {
@@ -567,11 +714,25 @@ void Ui::drawStats(Canvas& c, uint32_t nowS) {
   float totalRes = 0;
   for (int i = 0; i < RES_COUNT; i++) totalRes += e_.civ.res[i];
   rowReset("Total resources", fmtNum(totalRes), col::text);
+  
+  // Wonders (count bits set)
+  int wonderCount = 0;
+  for (int i = 0; i < 8; i++) {
+    if (e_.wonders & (1 << i)) wonderCount++;
+  }
+  rowReset("Wonders built", std::to_string(wonderCount), wonderCount > 0 ? col::gold : col::dim);
+  
+  // Milestones (count bits set)
+  int milestoneCount = 0;
+  for (int i = 0; i < e_.kMilestoneCount; i++) {
+    if (e_.milestones & (1 << i)) milestoneCount++;
+  }
+  rowReset("Milestones", std::to_string(milestoneCount) + "/" + std::to_string(e_.kMilestoneCount), milestoneCount > 0 ? col::good : col::dim);
 }
 
-void Ui::drawSettings(Canvas& c) {
+void Ui::drawSettings(Canvas& c, const RadioInfo& ri) {
   const bool tight = c.h() < 150;
-  const int st = tight ? 11 : 13;
+  const int st = tight ? 10 : 12;
   
   int y = 20;
   auto row = [&](int idx, const char* k, const std::string& v, uint16_t vc) {
@@ -583,25 +744,31 @@ void Ui::drawSettings(Canvas& c) {
     uint16_t kc = idx == settingsMenuIdx_ ? col::text : col::dim;
     uint16_t vc2 = idx == settingsMenuIdx_ ? rgb(255, 255, 255) : vc;
     c.text(8, y, k, kc);
-    c.text(110, y, Canvas::fit(v, c.w() - 116), vc2);
+    c.text(100, y, Canvas::fit(v, c.w() - 106), vc2);
     y += st;
   };
   
-  row(0, "Sound", settings.sound ? "On" : "Off (M)", settings.sound ? col::good : col::dim);
+  row(0, "Sound", settings.sound ? "On" : "Off", settings.sound ? col::good : col::dim);
   row(1, "LED Alerts", settings.ledNotifications ? "On" : "Off", settings.ledNotifications ? col::good : col::dim);
-  row(2, "Volume", std::to_string(settings.volume) + " / 3", col::text);
+  row(2, "Battery Saver", settings.batterySaver ? "On" : "Off", settings.batterySaver ? col::good : col::dim);
+  row(3, "Volume", std::to_string(settings.volume) + " / 3", col::text);
+  
+  // Charging status indicator
+  std::string chargeStr = "Charging: " + std::string(ri.isCharging ? "Yes (x4)" : "No");
+  uint16_t chargeCol = ri.isCharging ? col::good : col::dim;
+  row(4, "Status", chargeStr, chargeCol);
   
 #ifdef FIRMWARE_VERSION
-  row(3, "Version", FIRMWARE_VERSION, col::text);
+  row(5, "Version", FIRMWARE_VERSION, col::text);
 #else
-  row(3, "Version", "unknown", col::dim);
+  row(5, "Version", "unknown", col::dim);
 #endif
   
-  y += 4;
-  c.text(8, y, "Controls:", col::accent);
-  y += st;
-  c.text(8, y, "Up/Down = Navigate | Enter = Toggle", col::dim); y += st;
-  c.text(8, y, "Left/Right = Volume | Esc = Back", col::dim);
+  // Reset Progress option
+  row(6, "Reset Progress", "Confirm to reset", col::warn);
+  
+  y += 3;
+  c.text(8, y, "Up/Dn=Navigate Enter=Toggle Esc=Back", col::dim);
 }
 
 void Ui::render(Canvas& c, uint32_t nowMs, uint32_t nowS, const RadioInfo& radio) {
@@ -613,7 +780,7 @@ void Ui::render(Canvas& c, uint32_t nowMs, uint32_t nowS, const RadioInfo& radio
     case 2: drawLog(c); break;
     case 3: drawRadio(c, radio); break;
     case 4: drawStats(c, nowS); break;
-    case 5: drawSettings(c); break;
+    case 5: drawSettings(c, radio); break;
     default: drawCiv(c, nowMs); break;
   }
   drawHeader(c, radio);

@@ -31,7 +31,7 @@ float RadioManager::duty(const Slot& s) const { return s.r->kind() == RadioKind:
 
 std::string RadioManager::status() const {
   bool l = active(RadioKind::Lora), b = active(RadioKind::Ble);
-  return l && b ? "LoRa + Bluetooth" : l ? "LoRa" : b ? "Bluetooth" : "No radio";
+  return l && b ? "LoRa+BLE" : l ? "LoRa" : b ? "BLE" : "No radio";
 }
 
 void RadioManager::notifyIfChanged() {

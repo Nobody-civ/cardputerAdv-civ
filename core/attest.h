@@ -25,6 +25,7 @@ class Attestation {
   uint8_t pub[32] = {0};                // key proofs are checked against (enabled when not all zero)
   bool signer = false;                  // this device holds the secret and answers challenges
   uint8_t seed[32] = {0};
+  uint8_t role = 0;                     // developer era role (0=none, 1=Singularity, 2=Warmind, 3=Omega)
 
   struct Seen { uint32_t id; uint32_t lastS; };
   std::vector<Seen> seen;               // gifts already received (persisted), one per giver per cooldown

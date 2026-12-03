@@ -35,6 +35,7 @@ class Civilization {
   uint16_t rebirths = 0;
   uint32_t lastRebirthTick = 0;
   bool atThreshold = false;
+  float boostSci = 1.f, boostOut = 1.f, boostCap = 1.f, boostDef = 1.f;
 
   // ---- creation ----
   static Civilization create(Rng& rng);

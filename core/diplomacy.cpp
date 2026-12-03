@@ -385,6 +385,12 @@ void Diplomacy::onRaidResult(const Frame& f, uint32_t) {
 // ------------------------------------------------------------ persistence
 void Diplomacy::write(ByteWriter& w) const {
   w.u32(shieldUntilS); w.u32(lastRaidSentS); w.u32(lastRaidedS); w.u16(nextId);
+  w.u32(dreadUntilS);
+  w.u8(static_cast<uint8_t>(feuds.size()));
+  for (const auto& f : feuds) {
+    w.u32(f.id);
+    w.u8(f.raids);
+  }
   w.u8(static_cast<uint8_t>(peers.size()));
   for (auto& p : peers) {
     w.u32(p.id); w.fixedStr(p.name, 12); w.u8(p.era); w.u32(p.pop); w.u32(p.atk); w.u32(p.def); w.u64(p.techMask);
@@ -396,6 +402,17 @@ void Diplomacy::write(ByteWriter& w) const {
 bool Diplomacy::read(ByteReader& r) {
   shieldUntilS = r.u32(); lastRaidSentS = r.u32(); lastRaidedS = r.u32(); nextId = r.u16();
   if (!nextId) nextId = 1;
+  dreadUntilS = r.u32();
+  {
+    size_t nf = r.u8();
+    feuds.clear();
+    for (size_t i = 0; i < nf && r.ok(); i++) {
+      Feud f;
+      f.id = r.u32();
+      f.raids = r.u8();
+      feuds.push_back(f);
+    }
+  }
   size_t n = r.u8();
   if (n > kMaxPeers) return false;
   peers.clear();

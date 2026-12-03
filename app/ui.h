@@ -23,12 +23,14 @@ struct RadioInfo {
   int sats = 0;
   std::string note;                  // e.g. "LoRa: no unit detected"
   int batteryPct = -1;               // 0-100%, or -1 if unknown
+  bool isCharging = false;            // true when device is charging
 };
 
 struct UiSettings {
   bool sound = true;
   int volume = 2;                    // 0..3
   bool ledNotifications = true;      // LED notification toggle
+  bool batterySaver = false;         // reduced radio activity for battery life
   bool autoUpdate = false;
 };
 
@@ -46,6 +48,7 @@ class Ui {
   void promptName(bool newGame, bool mandatory = false);   // open the naming screen. newGame = start over with that name
   bool takeSaveRequest() { bool r = saveReq_; saveReq_ = false; return r; }   // true once after a rename/reset: save now
   bool takeSettingsSaveRequest() { bool r = settingsSaveReq_; settingsSaveReq_ = false; return r; }  // true once after settings change
+  void triggerSettingsSave() { settingsSaveReq_ = true; }
   const std::string& nameBuffer() const { return nameBuf_; }
   const std::string& nameSuggestion() const { return suggestion_; }
   bool confirmingReset() const { return mode_ == Mode::ConfirmReset; }
@@ -82,7 +85,7 @@ class Ui {
   void drawLog(Canvas& c);
   void drawRadio(Canvas& c, const RadioInfo& r);
   void drawStats(Canvas& c, uint32_t nowS);
-  void drawSettings(Canvas& c);
+  void drawSettings(Canvas& c, const RadioInfo& r);
   void drawToast(Canvas& c, uint32_t nowMs);
   void drawQuit(Canvas& c);
   void drawReset(Canvas& c);
@@ -98,6 +101,7 @@ class Ui {
   Engine& e_;
   std::deque<Toast> toasts_;
   enum class Mode : uint8_t { Normal, ConfirmReset, Name, Code, Chat };
+  int logTab_ = 0;  // Log page sub-tab: 0=Events, 1=Chronicle, 2=Wonders
   Mode mode_ = Mode::Normal;
   std::string nameBuf_, suggestion_, codeBuf_, codeMsg_, chatBuf_;
   bool codeOk_ = false, chatSendReq_ = false, otaUpdateReq_ = false, settingsSaveReq_ = false;
@@ -107,6 +111,7 @@ class Ui {
   bool confirmQuit_ = false;
   int peerSel_ = 0, logScroll_ = 0;
   int settingsMenuIdx_ = 0;
+  int resetConfirmCount_ = 0;
 };
 
 }  // namespace cz

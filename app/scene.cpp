@@ -96,9 +96,176 @@ void windows(Ctx& k, int bx, int by, int bw, int bh, int stepx, int stepy) {
 }
 void crenels(Ctx& k, int x, int y, int w, uint16_t col) { for (int i = 0; i < w; i += 4) k.rect(x + i, y - 2, 2, 2, col); }
 
+void drawMountains(Ctx& k) {
+  // Background mountains/hills for depth
+  const Theme& th = kTheme[k.era];
+  uint16_t mountainCol = blend(pack(th.ground), rgb(100, 120, 150), 0.3f);
+  uint16_t farMountain = blend(mountainCol, k.sky, 0.3f);
+  uint16_t nearMountain = shade(mountainCol, 0.85f);
+  
+  // Rim lighting for sunset (warm edge on peaks)
+  float dayPhase = std::fmod(k.ft / 90.f, 1.f);
+  float rimFactor = 0.f;
+  if (dayPhase > 0.70f && dayPhase < 0.80f) {
+    rimFactor = std::min((dayPhase - 0.70f) * 10.f, (0.80f - dayPhase) * 10.f);
+  } else if (dayPhase > 0.20f && dayPhase < 0.30f) {
+    rimFactor = std::min((dayPhase - 0.20f) * 10.f, (0.30f - dayPhase) * 10.f);
+  }
+  
+  // Far mountains (lighter, higher)
+  for (int i = 0; i < 4; i++) {
+    uint32_t hh = hsh(k.seed + i * 7919);
+    float peakF = ((hh >> 8) % 80 + 10) / 100.f;
+    int px = k.fx(peakF);
+    int ph = 8 + (hh % 10);
+    uint16_t mColor = farMountain;
+    if (rimFactor > 0.3f) {
+      mColor = blend(farMountain, rgb(255, 160, 80), rimFactor * 0.3f);
+    }
+    k.tri(px, k.gy, ph * 2, ph, mColor);
+    // Snow cap with sunset rim
+    uint16_t capColor = rgb(240, 240, 245);
+    if (rimFactor > 0.f) {
+      capColor = blend(capColor, rgb(255, 180, 100), rimFactor * 0.5f);
+    }
+    if (ph > 12) k.tri(px, k.gy - ph + 3, 4, 3, capColor);
+  }
+  
+  // Near hills (darker, lower)
+  for (int i = 0; i < 3; i++) {
+    uint32_t hh = hsh(k.seed + 500 + i * 6271);
+    float peakF = ((hh >> 8) % 70 + 15) / 100.f;
+    int px = k.fx(peakF);
+    int ph = 4 + (hh % 6);
+    uint16_t hColor = nearMountain;
+    if (rimFactor > 0.3f) {
+      hColor = blend(nearMountain, rgb(255, 140, 60), rimFactor * 0.2f);
+    }
+    k.tri(px, k.gy, ph * 3, ph, hColor);
+  }
+}
+
+// Era-specific props: farm animals, vehicles, cranes, turbines, lake
+void eraProps(Ctx& k) {
+  const int gy = k.gy, H = gy - k.y0;
+  
+  // Farm animals in agricultural eras (Bronze, Iron, Classical)
+  if (k.era >= 1 && k.era <= 3) {
+    for (int i = 0; i < 3; i++) {
+      uint32_t ah = hsh(k.seed + i * 4001);
+      float af = ((ah >> 8) % 60 + 10) / 100.f;
+      int ax = k.fx(af);
+      int ay = gy - 1 - ((ah >> 4) % 3);
+      // Small sheep/goat
+      k.rect(ax, ay - 2, 3, 2, rgb(220, 215, 200));
+      k.rect(ax + 3, ay - 3, 2, 2, rgb(220, 215, 200));
+      k.px(ax + 4, ay - 3, rgb(30, 30, 30));  // eye
+      if (k.era == 1) {  // Bronze Age: irrigation channel
+        if (i == 0) {
+          k.rect(k.x0, gy - 1, k.w, 1, rgb(40, 80, 120));
+        }
+      }
+    }
+  }
+  
+  // Wind turbines in modern eras
+  if (k.era >= 7 && k.era <= 9) {
+    for (int i = 0; i < 2; i++) {
+      uint32_t th = hsh(k.seed + 3000 + i * 7919);
+      float tf = ((th >> 8) % 40 + 10) / 100.f;
+      int tx = k.fx(tf);
+      int tht = 20 + ((th >> 4) % 6);
+      k.rect(tx, gy - tht, 1, tht, rgb(220, 220, 225));
+      // Rotating blades
+      int hubY = gy - tht;
+      for (int b = 0; b < 3; b++) {
+        float a = k.ft * 1.5f + b * 2.094f;
+        int bx = tx + static_cast<int>(std::cos(a) * 8);
+        int by = hubY + static_cast<int>(std::sin(a) * 8);
+        k.line(tx, hubY, bx, by, rgb(220, 220, 225));
+      }
+    }
+  }
+  
+  // Tower cranes in construction eras (Renaissance through Modern)
+  if (k.era >= 5 && k.era <= 8) {
+    uint32_t ch = hsh(k.seed + 5000);
+    float cf = ((ch >> 8) % 30 + 70) / 100.f;
+    int cx = k.fx(cf);
+    int cht = 25 + ((ch >> 4) % 8);
+    k.rect(cx, gy - cht, 2, cht, rgb(200, 180, 50));
+    // Horizontal arm
+    k.rect(cx - 12, gy - cht, 24, 1, rgb(200, 180, 50));
+    // Counterweight
+    k.rect(cx - 14, gy - cht, 2, 3, rgb(80, 80, 80));
+    // Hook line
+    k.line(cx + 8, gy - cht, cx + 8, gy - cht + 10, rgb(100, 100, 100));
+    k.px(cx + 8, gy - cht + 10, rgb(60, 60, 60));
+  }
+  
+  // Glowing trees in advanced eras
+  if (k.era >= 10) {
+    for (int i = 0; i < 2; i++) {
+      uint32_t gh = hsh(k.seed + 7000 + i * 1009);
+      float gf = ((gh >> 8) % 50 + 10) / 100.f;
+      int gx = k.fx(gf);
+      int ght = 15 + ((gh >> 4) % 5);
+      k.rect(gx, gy - ght / 2, 2, ght / 2, rgb(60, 80, 40));
+      // Glowing canopy
+      float pulse = 0.5f + 0.5f * std::sin(k.ft * 2 + i * 3);
+      uint16_t glowCol = blend(rgb(40, 80, 40), rgb(100, 255, 100), pulse);
+      k.disc(gx + 1, gy - ght / 2 - 2, 4, glowCol);
+    }
+  }
+}
+
 void props(Ctx& k) {
   const int gy = k.gy, H = gy - k.y0;
   const uint16_t earth = pack(kTheme[k.era].ground);
+  
+  // Lake with boats in later eras
+  if (k.era >= 7) {
+    int lx = k.fx(0.05f);
+    int lw = 40;
+    uint16_t waterCol = blend(k.sky, rgb(30, 70, 120), 0.6f);
+    // Sunset reflection on water
+    float dayPhase = std::fmod(k.ft / 90.f, 1.f);
+    float sunsetFactor = 0.f;
+    if (dayPhase > 0.70f && dayPhase < 0.80f) {
+      sunsetFactor = std::min((dayPhase - 0.70f) * 10.f, (0.80f - dayPhase) * 10.f);
+    } else if (dayPhase > 0.20f && dayPhase < 0.30f) {
+      sunsetFactor = std::min((dayPhase - 0.20f) * 10.f, (0.30f - dayPhase) * 10.f);
+    }
+    if (sunsetFactor > 0.f) {
+      waterCol = blend(waterCol, rgb(255, 140, 60), sunsetFactor * 0.4f);
+      // Golden shimmer on water surface
+      for (int j = 0; j < 3; j++) {
+        uint32_t sh = hsh(k.seed + j * 8001);
+        int sx = lx + ((sh >> 8) % lw);
+        k.px(sx, gy - 2, blend(waterCol, rgb(255, 200, 100), 0.6f));
+      }
+    }
+    k.rect(lx, gy - 2, lw, 2, waterCol);
+    // Small boat
+    float boatF = std::fmod(k.ft * 0.1f, 1.f);
+    int bx = lx + static_cast<int>(boatF * lw);
+    k.rect(bx, gy - 4, 6, 2, rgb(140, 100, 60));
+    k.rect(bx + 2, gy - 6, 2, 2, rgb(200, 200, 200));
+  }
+  
+  // Street lamps at night in modern eras
+  if (k.era >= 7 && k.lit()) {
+    for (int i = 0; i < 3; i++) {
+      uint32_t lh = hsh(k.seed + 9000 + i * 5009);
+      float lf = ((lh >> 8) % 80 + 10) / 100.f;
+      int lpx = k.fx(lf);
+      k.rect(lpx, gy - 12, 1, 12, rgb(80, 80, 80));
+      k.px(lpx, gy - 12, rgb(255, 230, 150));
+      // Light glow
+      k.disc(lpx, gy - 11, 2, blend(k.sky, rgb(255, 230, 150), 0.15f));
+    }
+  }
+  
   switch (k.era) {
     case 0: {  // tents, fire, trees
       for (float f : {0.17f, 0.64f}) { int cx = k.fx(f); k.tri(cx, gy, 11, H / 2 + 2, rgb(168, 120, 78)); k.tri(cx, gy, 3, 5, rgb(40, 28, 20)); k.line(cx, gy - H / 2 - 3, cx, gy - H / 2 - 6, rgb(120, 90, 60)); }
@@ -242,7 +409,11 @@ int toolGroup(int era) { return era <= 2 ? 0 : era <= 4 ? 1 : era <= 7 ? 2 : 3; 
 void person(Ctx& k, int ax, int gy, int dir, bool moving, int role, bool working, int seedv) {
   const Theme& th = kTheme[k.era];
   const int grp = toolGroup(k.era);
-  uint16_t shirt = pack(th.shirt), skin = rgb(224, 178, 140);
+  // Varied skin tones
+  uint32_t skinHash = hsh(seedv * 31 + k.seed);
+  int skinVar = (skinHash >> 8) % 4;
+  uint16_t skin = skinVar == 0 ? rgb(224, 178, 140) : skinVar == 1 ? rgb(210, 160, 120) : skinVar == 2 ? rgb(180, 130, 90) : rgb(140, 90, 60);
+  uint16_t shirt = pack(th.shirt);
   uint16_t head = skin;
   if (k.era == 10) { head = rgb(190, 200, 215); shirt = blend(pack(th.shirt), rgb(90, 100, 120), 0.3f); }
   if (k.era == 11) { float f = 0.5f + 0.5f * std::sin(k.ft * 2 + seedv); head = blend(rgb(210, 180, 255), rgb(255, 255, 255), f); shirt = blend(rgb(140, 90, 230), rgb(190, 150, 255), f); }
@@ -311,8 +482,28 @@ void sky(Ctx& k) {
   uint16_t top = blend(nightTop, dayTop, 1.f - k.night);
   uint16_t bot = blend(top, rgb(255, 214, 160), 0.22f * (1.f - k.night));
   if (k.era >= 9) bot = blend(top, rgb(120, 90, 200), 0.3f);
-  for (int j = 0; j < k.h; j++) k.c.rect(k.x0, k.y0 + j, k.w, 1, blend(top, bot, static_cast<float>(j) / k.h));
-  k.sky = blend(top, bot, 0.5f);
+  
+  // Sunset/dawn tinting (warm orange glow during transitions)
+  float dayPhase = std::fmod(k.ft / 90.f, 1.f);
+  // Sunrise ~0.25, Sunset ~0.75
+  float sunsetFactor = 0.f;
+  // Near sunset (0.70-0.80) or sunrise (0.20-0.30)
+  if (dayPhase > 0.70f && dayPhase < 0.80f) {
+    // Ramp up then down through the transition
+    sunsetFactor = std::min((dayPhase - 0.70f) * 10.f, (0.80f - dayPhase) * 10.f);
+  } else if (dayPhase > 0.20f && dayPhase < 0.30f) {
+    sunsetFactor = std::min((dayPhase - 0.20f) * 10.f, (0.30f - dayPhase) * 10.f);
+  }
+  if (sunsetFactor > 0.f && k.night < 0.5f) {
+    // Blend sky with warm orange/red during sunset
+    uint16_t warmGlow = blend(top, rgb(255, 120, 50), sunsetFactor * 0.35f);
+    uint16_t warmBot = blend(bot, rgb(255, 80, 30), sunsetFactor * 0.45f);
+    for (int j = 0; j < k.h; j++) k.c.rect(k.x0, k.y0 + j, k.w, 1, blend(warmGlow, warmBot, static_cast<float>(j) / k.h));
+    k.sky = blend(warmGlow, warmBot, 0.5f);
+  } else {
+    for (int j = 0; j < k.h; j++) k.c.rect(k.x0, k.y0 + j, k.w, 1, blend(top, bot, static_cast<float>(j) / k.h));
+    k.sky = blend(top, bot, 0.5f);
+  }
   float stars = std::max(k.night, k.era >= 9 ? 0.9f : 0.f);
   if (stars > 0.25f)
     for (int i = 0; i < 26; i++) {
@@ -320,6 +511,24 @@ void sky(Ctx& k) {
       int sx = k.x0 + static_cast<int>(hh % k.w), sy = k.y0 + static_cast<int>((hh >> 8) % std::max(1, k.h - 14));
       if (((k.t / 500 + i) % 7) != 0) k.px(sx, sy, rgb(220, 224, 255));
     }
+  // Drifting clouds (daytime only)
+  if (k.night < 0.5f && k.era < 9) {
+    for (int i = 0; i < 3; i++) {
+      uint32_t hh = hsh(k.seed + i * 997);
+      float cloudF = ((hh >> 8) % 100) / 100.f;
+      float drift = std::fmod(k.ft * 0.015f + cloudF, 1.2f) - 0.1f;
+      if (drift < 0.f || drift > 1.f) continue;
+      int cx = k.x0 + static_cast<int>(k.w * drift);
+      int cy = k.y0 + 4 + i * 6;
+      uint16_t cloudCol = rgb(245, 245, 250);
+      for (int j = 0; j < 6; j++) {
+        uint32_t ph = hsh(hh + j * 31);
+        int ox = static_cast<int>((ph % 5) - 2);
+        int oy = static_cast<int>((ph >> 8) % 3) - 1;
+        k.px(cx + ox, cy + oy, cloudCol);
+      }
+    }
+  }
   // sun / moon crossing the sky
   float day = std::fmod(k.ft / 90.f, 1.f);            // 0..1 over one day
   float ang = day * 6.2831853f;
@@ -427,7 +636,9 @@ void drawScene(Canvas& c, int x, int y, int w, int h, int era, uint32_t nowMs, u
   k.rect(x, k.gy, w, 7, gnd);
   k.rect(x, k.gy, w, 1, shade(gnd, 0.75f));
   for (int i = 0; i < w; i += 7) k.px(x + i + static_cast<int>(hsh(i + seed) % 5), k.gy + 2 + static_cast<int>(hsh(i * 3 + seed) % 4), shade(gnd, 0.85f));
+  drawMountains(k);
   props(k);
+  eraProps(k);
 
   // villagers: each follows a repeating schedule (walk out, work, walk back, rest) that is a pure function of the clock
   const int n = sceneActorCount(pop);
