@@ -133,6 +133,13 @@ UiAction Ui::handleKey(Key k) {
   if (mode_ == Mode::Name) return handleNameKey(k);
   if (mode_ == Mode::Code) return handleCodeKey(k);
   if (mode_ == Mode::Chat) return handleChatKey(k);
+  if (mode_ == Mode::AwaySummary) {
+    if (k == Key::Enter) {
+      mode_ = Mode::Normal;
+      awaySummaryText_.clear();
+    }
+    return UiAction::None;
+  }
   if (mode_ == Mode::ConfirmReset) {
     if (k == Key::Enter) {
       resetConfirmCount_++;
@@ -664,6 +671,24 @@ void Ui::drawQuit(Canvas& c) {
   c.text(x, y0 + 64, "Enter = quit    other key = stay", col::warn);
 }
 
+void Ui::drawAwaySummary(Canvas& c) {
+  const int m = c.w() >= 300 ? 30 : 6;
+  const int y0 = (c.h() - 140) / 2;
+  const int x = m + 16;
+  const int bw = c.w() - 2 * m - 32;
+  c.rect(m, y0, c.w() - 2 * m, 140, col::panel);
+  c.frame(m, y0, c.w() - 2 * m, 140, col::accent);
+  c.text(x, y0 + 6, "While You Were Away", col::text, Font::Big);
+  std::vector<std::string> wrapped = wrap(awaySummaryText_, bw / 6);
+  int ty = y0 + 30;
+  for (const auto& line : wrapped) {
+    if (ty >= y0 + 110) break;
+    c.text(x, ty, line, col::dim);
+    ty += 13;
+  }
+  c.text(x, y0 + 122, "Press Enter to continue", col::warn);
+}
+
 void Ui::drawStats(Canvas& c, uint32_t nowS) {
   const bool tight = c.h() < 150;
   const int st = tight ? 11 : 13;
@@ -790,6 +815,7 @@ void Ui::render(Canvas& c, uint32_t nowMs, uint32_t nowS, const RadioInfo& radio
   if (mode_ == Mode::Name) drawName(c, nowMs);
   if (mode_ == Mode::Code) drawCode(c, nowMs);
   if (mode_ == Mode::Chat) drawChat(c, nowMs);
+  if (mode_ == Mode::AwaySummary) drawAwaySummary(c);
   if (confirmQuit_) drawQuit(c);
 }
 

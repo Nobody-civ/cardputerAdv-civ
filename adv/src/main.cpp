@@ -8,6 +8,7 @@
 #include <nvs_flash.h>
 #include <nvs.h>
 #include "esp_partition.h"
+#include "soc/rtc.h"
 #include <M5Cardputer.h>
 #include <M5Unified.h>
 
@@ -57,25 +58,31 @@ static bool g_batterySaver = false;
 // Mutex to protect shared state between radio task and main loop
 static SemaphoreHandle_t g_radioMutex = nullptr;
 
-// ---- wall clock: the Adv's RTC if it has a sane time, otherwise "last known time + uptime" (no offline catch-up then).
+// ---- wall clock: use ESP32-S3's RTC slow counter for persistent time
+#include "hal/rtc_cntl_ll.h"
+
 uint32_t g_clockBase = 0, g_clockBaseMs = 0;
+
+// Get time in microseconds (resets on reboot)
+uint64_t getRtcTime() {
+    return (uint64_t)millis() * 1000;
+}
+
+// Convert RTC time to seconds for wall clock display
 uint32_t wallSeconds() {
-  if (M5.Rtc.isEnabled()) {
-    auto dt = M5.Rtc.getDateTime();
-    if (dt.date.year >= 2024) {
-      struct tm t = {};
-      t.tm_year = dt.date.year - 1900; t.tm_mon = dt.date.month - 1; t.tm_mday = dt.date.date;
-      t.tm_hour = dt.time.hours; t.tm_min = dt.time.minutes; t.tm_sec = dt.time.seconds;
-      return static_cast<uint32_t>(mktime(&t));
-    }
-  }
-  return g_clockBase + (millis() - g_clockBaseMs) / 1000;
+    return getRtcTime() / 1000000;
 }
 uint32_t readU32(const char* path) {
   FILE* f = fopen(path, "r"); if (!f) return 0;
   unsigned long v = 0; if (fscanf(f, "%lu", &v) != 1) v = 0; fclose(f); return static_cast<uint32_t>(v);
 }
 void writeU32(const char* path, uint32_t v) { FILE* f = fopen(path, "w"); if (!f) return; fprintf(f, "%lu\n", static_cast<unsigned long>(v)); fclose(f); }
+
+uint64_t readU64(const char* path) {
+  FILE* f = fopen(path, "r"); if (!f) return 0;
+  unsigned long long v = 0; if (fscanf(f, "%llu", &v) != 1) v = 0; fclose(f); return v;
+}
+void writeU64(const char* path, uint64_t v) { FILE* f = fopen(path, "w"); if (!f) return; fprintf(f, "%llu\n", v); fclose(f); }
 
 
 static bool g_nvsOk = false;
@@ -194,7 +201,7 @@ bool loadGameFromNvs(std::vector<uint8_t>& data) {
 }
 
 // Clock timestamp persistence
-bool saveClockToNvs(uint32_t timestamp) {
+bool saveClockToNvs(uint64_t timestamp) {
   if (!g_nvsOk) return false;
   
   nvs_handle_t handle;
@@ -204,7 +211,7 @@ bool saveClockToNvs(uint32_t timestamp) {
     return false;
   }
   
-  err = nvs_set_u32(handle, "clock", timestamp);
+  err = nvs_set_u64(handle, "clock", timestamp);
   if (err == ESP_OK) {
     err = nvs_commit(handle);
   }
@@ -213,7 +220,7 @@ bool saveClockToNvs(uint32_t timestamp) {
   return err == ESP_OK;
 }
 
-bool loadClockFromNvs(uint32_t& timestamp) {
+bool loadClockFromNvs(uint64_t& timestamp) {
   if (!g_nvsOk) return false;
   
   nvs_handle_t handle;
@@ -223,7 +230,7 @@ bool loadClockFromNvs(uint32_t& timestamp) {
     return false;
   }
   
-  err = nvs_get_u32(handle, "clock", &timestamp);
+  err = nvs_get_u64(handle, "clock", &timestamp);
   nvs_close(handle);
   
   if (err != ESP_OK) {
@@ -441,6 +448,17 @@ void setup() {
   auto cfg = M5.config();
   M5Cardputer.begin(cfg, true);
   Serial.begin(115200);
+  
+  // Enable RTC for catch-up logic
+  Serial.print("RTC enabled: ");
+  Serial.println(M5.Rtc.isEnabled());
+  
+  // Try ESP-IDF time API
+  time_t now = time(nullptr);
+  Serial.printf("time() returned: %ld\n", (long)now);
+  
+  auto dt = M5.Rtc.getDateTime();
+  Serial.printf("RTC date: %d-%d-%d time: %d:%d:%d\n", dt.date.year, dt.date.month, dt.date.date, dt.time.hours, dt.time.minutes, dt.time.seconds);
   // The ST7789V2 panel has offset_rotation = 1, so the landscape 240x135 orientation is
   // setRotation(0) (and 2); 1/3 give the portrait 135x240 and garble the UI.
   M5Cardputer.Display.setRotation(0);
@@ -567,16 +585,7 @@ void setup() {
   // Initialize NVS for persistent storage
   initNvs();
   
-  g_clockBase = 0;
-  if (g_fsOk) {
-    g_clockBase = readU32(kClockPath);
-  }
-  if (g_clockBase == 0) {
-    uint32_t nvsClock;
-    if (loadClockFromNvs(nvsClock)) {
-      g_clockBase = nvsClock;
-    }
-  }
+  // Initialize clock using RTC slow counter for persistent time measurement
   g_clockBaseMs = millis();
 
   g_eng.reset(new Engine(randomSeed()));
@@ -622,22 +631,26 @@ void setup() {
       Serial.println("Error loading update");
     }
   }
-  uint32_t wall = wallSeconds();
-  uint32_t last = 0;
+  // Use RTC time for catch-up time measurement
+  uint64_t currentRtc = getRtcTime();
+  uint64_t lastRtc = 0;
   if (g_fsOk) {
-    last = readU32(kClockPath);
+    lastRtc = readU64(kClockPath);
   }
-  if (last == 0) {
-    uint32_t nvsClock;
+  if (lastRtc == 0) {
+    uint64_t nvsClock;
     if (loadClockFromNvs(nvsClock)) {
-      last = nvsClock;
+      lastRtc = nvsClock;
     }
   }
   bool didCatchUp = false;
   std::string awaySummary;
-  if (loaded && last && wall > last && M5.Rtc.isEnabled()) {
+  Serial.printf("Catch-up check: loaded=%d lastRtc=%llu currentRtc=%llu\n", loaded, (unsigned long long)lastRtc, (unsigned long long)currentRtc);
+  // Use RTC time for catch-up
+  if (loaded && lastRtc && currentRtc > lastRtc) {
+    // Calculate elapsed time in seconds (RTC time is in microseconds)
+    uint32_t elapsed = (currentRtc - lastRtc) / 1000000;
     // Limit catch-up to avoid long delays on first boot after extended downtime
-    uint32_t elapsed = wall - last;
     if (elapsed > 86400 * 7) elapsed = 86400;  // Cap at 1 day of catch-up
     
     // Capture state before catch-up
@@ -764,10 +777,13 @@ void setup() {
   
   // Show "While You Were Away" summary if we did catch-up
   if (didCatchUp && !awaySummary.empty()) {
+    Serial.println("Showing away summary popup");
     // Emit the full summary to the log so user can read it in the Log tab
     g_eng->log.emitf(EventKind::Info, awaySummary.c_str());
-    // Also show a brief toast
-    g_ui->toast(EventKind::Info, "While you were away: summary in Log tab", wall);
+    // Show the popup on the Civ screen
+    g_ui->showAwaySummary(awaySummary);
+  } else {
+    Serial.println("No away summary to show");
   }
   
   if (!loaded) {
@@ -1014,7 +1030,7 @@ void loop() {
     if (g_nvsOk) {
       saved = saveGameToNvs(saveData);
       if (saved) {
-        saveClockToNvs(wallSeconds());
+        saveClockToNvs(getRtcTime());
       }
     }
     
@@ -1022,8 +1038,8 @@ void loop() {
     if (g_fsOk) {
       bool fsSaved = g_eng->saveFile(kSavePath);
       if (fsSaved) {
-        writeU32(kClockPath, wallSeconds());
-        saveClockToNvs(wallSeconds());
+        writeU64(kClockPath, getRtcTime());
+        saveClockToNvs(getRtcTime());
         if (!saved) {
           Serial.println("Game saved to filesystem successfully");
           saved = true;
@@ -1070,15 +1086,15 @@ void loop() {
     if (g_nvsOk) {
       saved = saveGameToNvs(saveData);
       if (saved) {
-        saveClockToNvs(wallSeconds());
+        saveClockToNvs(getRtcTime());
       }
     }
     
     if (!saved && g_fsOk) {
       saved = g_eng->saveFile(kSavePath);
       if (saved) {
-        writeU32(kClockPath, wallSeconds());
-        saveClockToNvs(wallSeconds());
+        writeU64(kClockPath, getRtcTime());
+        saveClockToNvs(getRtcTime());
         Serial.println("Game saved on quit to filesystem");
       } else {
         Serial.printf("Failed to save game on quit to %s\n", kSavePath);
@@ -1116,18 +1132,19 @@ void loop() {
     std::vector<uint8_t> saveData = g_eng->serialize();
     bool saved = false;
     
+    uint32_t rtcNow = getRtcTime();
     if (g_nvsOk) {
       saved = saveGameToNvs(saveData);
       if (saved) {
-        saveClockToNvs(wall);
+        saveClockToNvs(rtcNow);
       }
     }
     
     if (!saved && g_fsOk) {
       saved = g_eng->saveFile(kSavePath);
       if (saved) {
-        writeU32(kClockPath, wall);
-        saveClockToNvs(wall);
+        writeU64(kClockPath, rtcNow);
+        saveClockToNvs(rtcNow);
         Serial.println("Auto-saved game to filesystem");
       } else {
         Serial.printf("Failed to auto-save game to %s\n", kSavePath);

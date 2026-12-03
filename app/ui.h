@@ -70,6 +70,7 @@ class Ui {
   // OTA update
   void triggerOtaUpdate();
   bool takeOtaUpdateRequest() { bool r = otaUpdateReq_; otaUpdateReq_ = false; return r; }
+  void showAwaySummary(const std::string& text) { awaySummaryText_ = text; mode_ = Mode::AwaySummary; }
   
 
   static std::string fmtNum(double v);                 // 1234 -> "1.2k", 2500000 -> "2.5M"
@@ -92,6 +93,7 @@ class Ui {
   void drawName(Canvas& c, uint32_t nowMs);
   void drawCode(Canvas& c, uint32_t nowMs);
   void drawChat(Canvas& c, uint32_t nowMs);
+  void drawAwaySummary(Canvas& c);
   UiAction handleCodeKey(Key k);
   UiAction handleChatKey(Key k);
   void newSuggestion();
@@ -100,13 +102,14 @@ class Ui {
 
   Engine& e_;
   std::deque<Toast> toasts_;
-  enum class Mode : uint8_t { Normal, ConfirmReset, Name, Code, Chat };
+  enum class Mode : uint8_t { Normal, ConfirmReset, Name, Code, Chat, AwaySummary };
   int logTab_ = 0;  // Log page sub-tab: 0=Events, 1=Chronicle, 2=Wonders
   Mode mode_ = Mode::Normal;
   std::string nameBuf_, suggestion_, codeBuf_, codeMsg_, chatBuf_;
   bool codeOk_ = false, chatSendReq_ = false, otaUpdateReq_ = false, settingsSaveReq_ = false;
   uint32_t nowS_ = 0;
   bool nameNewGame_ = false, nameMandatory_ = false, saveReq_ = false;
+  std::string awaySummaryText_;  // "While You Were Away" summary
   uint32_t suggestN_ = 0;
   bool confirmQuit_ = false;
   int peerSel_ = 0, logScroll_ = 0;
