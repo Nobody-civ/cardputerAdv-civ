@@ -32,6 +32,8 @@ struct UiSettings {
   bool ledNotifications = true;      // LED notification toggle
   bool batterySaver = false;         // reduced radio activity for battery life
   bool autoUpdate = false;
+  std::string wifiSsid;
+  std::string wifiPassword;
 };
 
 class Ui {
@@ -115,6 +117,7 @@ class Ui {
   int peerSel_ = 0, logScroll_ = 0;
   int settingsMenuIdx_ = 0;
   int resetConfirmCount_ = 0;
+  bool wifiSetting_ = true;  // true=SSID, false=password
 };
 
 }  // namespace cz

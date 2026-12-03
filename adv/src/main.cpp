@@ -14,6 +14,8 @@
 
 #include <FastLED.h>
 #include <time.h>
+#include <WiFi.h>
+#include <WiFiUdp.h>
 #include <memory>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -58,27 +60,37 @@ static bool g_batterySaver = false;
 // Mutex to protect shared state between radio task and main loop
 static SemaphoreHandle_t g_radioMutex = nullptr;
 
-// ---- wall clock: use ESP32-S3's RTC slow counter for persistent time
-#include "hal/rtc_cntl_ll.h"
+// ---- wall clock: use NTP for persistent time (Cardputer Adv has no battery-backed RTC)
+static const char* ntpServer = "pool.ntp.org";
+static const long gmtOffset_sec = 0;
+static const int daylightOffset_sec = 0;
 
-uint32_t g_clockBase = 0, g_clockBaseMs = 0;
-
-// Get time in microseconds (persists across reboots via ESP32-S3 RTC)
-#ifdef ESP_IDF_VERSION_MAJOR
-extern "C" uint64_t esp_rtc_get_time_us(void);
-#endif
-
-uint64_t getRtcTime() {
-#ifdef ESP_IDF_VERSION_MAJOR
-    return esp_rtc_get_time_us();
-#else
-    return (uint64_t)millis() * 1000;
-#endif
+bool initNtpTime() {
+    Serial.println("Initializing NTP time...");
+    configTime(gmtOffset_sec, daylightOffset_sec, ntpServer);
+    
+    // Wait for time to be set (up to 5 seconds)
+    time_t now = 0;
+    for (int i = 0; i < 50; i++) {
+        now = time(nullptr);
+        if (now > 1000000000) {  // Time is set (after year 2001)
+            Serial.printf("NTP time set: %lld\n", (long long)now);
+            return true;
+        }
+        delay(100);
+    }
+    Serial.printf("NTP time not set after 5 seconds (now=%lld)\n", (long long)now);
+    return false;
 }
 
-// Convert RTC time to seconds for wall clock display
+// Convert NTP time to seconds for wall clock display
 uint32_t wallSeconds() {
-    return getRtcTime() / 1000000;
+    time_t now = time(nullptr);
+    if (now < 1000000000) {
+        // NTP time not set yet
+        return 0;
+    }
+    return (uint32_t)now;
 }
 uint32_t readU32(const char* path) {
   FILE* f = fopen(path, "r"); if (!f) return 0;
@@ -283,6 +295,20 @@ bool saveUiSettings(const UiSettings& s) {
     err = nvs_set_u8(handle, "bsaver", bs);
   }
   
+  // Save WiFi SSID
+  if (err == ESP_OK && !s.wifiSsid.empty()) {
+    err = nvs_set_str(handle, "ssid", s.wifiSsid.c_str());
+  } else if (err == ESP_OK) {
+    err = nvs_erase_key(handle, "ssid");
+  }
+  
+  // Save WiFi Password
+  if (err == ESP_OK && !s.wifiPassword.empty()) {
+    err = nvs_set_str(handle, "wpass", s.wifiPassword.c_str());
+  } else if (err == ESP_OK) {
+    err = nvs_erase_key(handle, "wpass");
+  }
+  
   if (err == ESP_OK) {
     err = nvs_commit(handle);
     if (err == ESP_OK) {
@@ -325,6 +351,22 @@ void loadUiSettings(UiSettings& s) {
   err = nvs_get_u8(handle, "bsaver", &bs);
   if (err == ESP_OK) {
     s.batterySaver = bs != 0;
+  }
+  
+  // Load WiFi SSID
+  size_t ssidLen = 64;
+  char ssidBuf[64];
+  err = nvs_get_str(handle, "ssid", ssidBuf, &ssidLen);
+  if (err == ESP_OK) {
+    s.wifiSsid = std::string(ssidBuf);
+  }
+  
+  // Load WiFi Password
+  size_t passLen = 64;
+  char passBuf[64];
+  err = nvs_get_str(handle, "wpass", passBuf, &passLen);
+  if (err == ESP_OK) {
+    s.wifiPassword = std::string(passBuf);
   }
   
   nvs_close(handle);
@@ -457,16 +499,45 @@ void setup() {
   M5Cardputer.begin(cfg, true);
   Serial.begin(115200);
   
-  // Enable RTC for catch-up logic
-  Serial.print("RTC enabled: ");
-  Serial.println(M5.Rtc.isEnabled());
+  // Initialize NVS first to load WiFi settings
+  Serial.println("=== NVS INITIALIZATION ===");
+  initNvs();
   
-  // Try ESP-IDF time API
-  time_t now = time(nullptr);
-  Serial.printf("time() returned: %ld\n", (long)now);
+  // Load WiFi settings from NVS into temporary struct
+  UiSettings wifiSettings;
+  loadUiSettings(wifiSettings);
   
-  auto dt = M5.Rtc.getDateTime();
-  Serial.printf("RTC date: %d-%d-%d time: %d:%d:%d\n", dt.date.year, dt.date.month, dt.date.date, dt.time.hours, dt.time.minutes, dt.time.seconds);
+  // Connect to WiFi for NTP time sync (Cardputer Adv has no battery-backed RTC)
+  Serial.println("=== WIFI CONNECTION ===");
+  if (!wifiSettings.wifiSsid.empty()) {
+    Serial.printf("Connecting to WiFi: %s\n", wifiSettings.wifiSsid.c_str());
+    WiFi.mode(WIFI_STA);
+    WiFi.begin(wifiSettings.wifiSsid.c_str(), wifiSettings.wifiPassword.c_str());
+    
+    int attempts = 0;
+    while (WiFi.status() != WL_CONNECTED && attempts < 20) {
+      delay(500);
+      attempts++;
+      Serial.print(".");
+    }
+    Serial.println();
+    
+    if (WiFi.status() == WL_CONNECTED) {
+      Serial.printf("WiFi connected! IP: %s\n", WiFi.localIP().toString().c_str());
+    } else {
+      Serial.println("WiFi connection failed");
+    }
+  } else {
+    Serial.println("No WiFi SSID configured - skipping WiFi connection");
+  }
+  
+  // Initialize NTP time for accurate catch-up (Cardputer Adv has no battery-backed RTC)
+  Serial.println("=== NTP TIME INITIALIZATION ===");
+  if (!initNtpTime()) {
+    Serial.println("NTP initialization failed");
+  } else {
+    Serial.println("NTP initialization successful");
+  }
   // The ST7789V2 panel has offset_rotation = 1, so the landscape 240x135 orientation is
   // setRotation(0) (and 2); 1/3 give the portrait 135x240 and garble the UI.
   M5Cardputer.Display.setRotation(0);
@@ -590,12 +661,6 @@ void setup() {
     detectFsPaths();
   }
   
-  // Initialize NVS for persistent storage
-  initNvs();
-  
-  // Initialize clock using RTC slow counter for persistent time measurement
-  g_clockBaseMs = millis();
-
   g_eng.reset(new Engine(randomSeed()));
   bool loaded = false;
   
@@ -639,27 +704,32 @@ void setup() {
       Serial.println("Error loading update");
     }
   }
-  // Use RTC time for catch-up time measurement
-  uint64_t currentRtc = getRtcTime();
-  uint64_t lastRtc = 0;
+  // Use NTP time for catch-up time measurement
+  time_t currentTime = time(nullptr);
+  Serial.printf("Current NTP time: %lld\n", (long long)currentTime);
+  
+  uint64_t lastNtpTime = 0;
   if (g_fsOk) {
-    lastRtc = readU64(kClockPath);
+    lastNtpTime = readU64(kClockPath);
   }
-  if (lastRtc == 0) {
+  if (lastNtpTime == 0) {
     uint64_t nvsClock;
     if (loadClockFromNvs(nvsClock)) {
-      lastRtc = nvsClock;
+      lastNtpTime = nvsClock;
     }
   }
+  Serial.printf("Last saved NTP time: %llu\n", (unsigned long long)lastNtpTime);
+  
   bool didCatchUp = false;
   std::string awaySummary;
-  Serial.printf("Catch-up check: loaded=%d lastRtc=%llu currentRtc=%llu\n", loaded, (unsigned long long)lastRtc, (unsigned long long)currentRtc);
-  // Use RTC time for catch-up
-  if (loaded && lastRtc && currentRtc > lastRtc) {
-    // Calculate elapsed time in seconds (RTC time is in microseconds)
-    uint32_t elapsed = (currentRtc - lastRtc) / 1000000;
+  
+  // Use NTP time for catch-up
+  if (loaded && lastNtpTime && currentTime > lastNtpTime) {
+    // Calculate elapsed time in seconds (NTP time is already in seconds)
+    uint32_t elapsed = (uint32_t)(currentTime - lastNtpTime);
     // Limit catch-up to avoid long delays on first boot after extended downtime
-    if (elapsed > 86400 * 7) elapsed = 86400;  // Cap at 1 day of catch-up
+    if (elapsed > 86400) elapsed = 86400;  // Cap at 1 day of catch-up
+    Serial.printf("Elapsed after cap: %u sec\n", elapsed);
     
     // Capture state before catch-up
     int popBefore = g_eng->civ.pop();
@@ -673,7 +743,9 @@ void setup() {
     uint32_t wondersBefore = g_eng->wonders;
     uint32_t milestonesBefore = g_eng->milestones;
     
+    Serial.printf("Catch-up: elapsed=%u sec, processing turns...\n", elapsed);
     uint32_t turnsProcessed = g_eng->catchUp(elapsed, kSecondsPerTick);
+    Serial.printf("Catch-up: processed %u turns\n", turnsProcessed);
     
     if (turnsProcessed > 0) {
       didCatchUp = true;
@@ -1038,7 +1110,7 @@ void loop() {
     if (g_nvsOk) {
       saved = saveGameToNvs(saveData);
       if (saved) {
-        saveClockToNvs(getRtcTime());
+        saveClockToNvs((uint64_t)time(nullptr));
       }
     }
     
@@ -1046,8 +1118,8 @@ void loop() {
     if (g_fsOk) {
       bool fsSaved = g_eng->saveFile(kSavePath);
       if (fsSaved) {
-        writeU64(kClockPath, getRtcTime());
-        saveClockToNvs(getRtcTime());
+        writeU64(kClockPath, (uint64_t)time(nullptr));
+        saveClockToNvs((uint64_t)time(nullptr));
         if (!saved) {
           Serial.println("Game saved to filesystem successfully");
           saved = true;
@@ -1094,15 +1166,15 @@ void loop() {
     if (g_nvsOk) {
       saved = saveGameToNvs(saveData);
       if (saved) {
-        saveClockToNvs(getRtcTime());
+        saveClockToNvs((uint64_t)time(nullptr));
       }
     }
     
     if (!saved && g_fsOk) {
       saved = g_eng->saveFile(kSavePath);
       if (saved) {
-        writeU64(kClockPath, getRtcTime());
-        saveClockToNvs(getRtcTime());
+        writeU64(kClockPath, (uint64_t)time(nullptr));
+        saveClockToNvs((uint64_t)time(nullptr));
         Serial.println("Game saved on quit to filesystem");
       } else {
         Serial.printf("Failed to save game on quit to %s\n", kSavePath);
@@ -1140,19 +1212,19 @@ void loop() {
     std::vector<uint8_t> saveData = g_eng->serialize();
     bool saved = false;
     
-    uint32_t rtcNow = getRtcTime();
+    uint64_t ntpNow = (uint64_t)time(nullptr);
     if (g_nvsOk) {
       saved = saveGameToNvs(saveData);
       if (saved) {
-        saveClockToNvs(rtcNow);
+        saveClockToNvs(ntpNow);
       }
     }
     
     if (!saved && g_fsOk) {
       saved = g_eng->saveFile(kSavePath);
       if (saved) {
-        writeU64(kClockPath, rtcNow);
-        saveClockToNvs(rtcNow);
+        writeU64(kClockPath, ntpNow);
+        saveClockToNvs(ntpNow);
         Serial.println("Auto-saved game to filesystem");
       } else {
         Serial.printf("Failed to auto-save game to %s\n", kSavePath);

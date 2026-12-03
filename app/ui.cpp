@@ -54,12 +54,33 @@ void Ui::newSuggestion() {
 
 void Ui::promptName(bool newGame, bool mandatory) {
   mode_ = Mode::Name; nameNewGame_ = newGame; nameMandatory_ = mandatory; nameBuf_.clear(); confirmQuit_ = false;
-  newSuggestion();
+  // For WiFi settings, pre-fill with existing value and don't show random suggestion
+  if (tab == 5 && settingsMenuIdx_ == 5) {
+    nameBuf_ = settings.wifiSsid;
+  } else if (tab == 5 && settingsMenuIdx_ == 6) {
+    nameBuf_ = settings.wifiPassword;
+  } else {
+    newSuggestion();
+  }
 }
 
 void Ui::commitName() {
   std::string n = cleanName(nameBuf_);
   if (n.empty()) n = suggestion_;
+  // Check if we're in WiFi settings mode
+  if (tab == 5 && (settingsMenuIdx_ == 5 || settingsMenuIdx_ == 6)) {
+    // We're setting WiFi credentials
+    if (settingsMenuIdx_ == 5) {
+      settings.wifiSsid = nameBuf_.empty() ? n : nameBuf_;
+      toast(EventKind::Info, "WiFi SSID saved", 0);
+    } else {
+      settings.wifiPassword = nameBuf_.empty() ? n : nameBuf_;
+      toast(EventKind::Info, "WiFi Password saved", 0);
+    }
+    settingsSaveReq_ = true;
+    mode_ = Mode::Normal; nameBuf_.clear();
+    return;
+  }
   if (nameNewGame_) e_.resetCivilization(n); else e_.rename(n);
   mode_ = Mode::Normal; nameBuf_.clear(); saveReq_ = true; tab = 0; peerSel_ = 0; logScroll_ = 0;
 }
@@ -183,7 +204,7 @@ UiAction Ui::handleKey(Key k) {
     case Key::Down:
       if (tab == 1) peerSel_ = std::min(std::max(0, static_cast<int>(e_.dip.peers.size()) - 1), peerSel_ + 1);
       else if (tab == 2) logScroll_ = std::min(std::max(0, static_cast<int>(e_.log.events.size()) - 1), logScroll_ + 1);
-      else if (tab == 5) settingsMenuIdx_ = std::min(6, settingsMenuIdx_ + 1);
+      else if (tab == 5) settingsMenuIdx_ = std::min(8, settingsMenuIdx_ + 1);
       break;
     case Key::Enter:
       if (tab == 2) {
@@ -208,7 +229,15 @@ UiAction Ui::handleKey(Key k) {
             break;
           case 3: // Volume (use left/right to adjust)
             break;
-          case 6: // Reset Progress
+          case 5: // WiFi SSID - enter text mode
+            wifiSetting_ = true;
+            promptName(false);  // Reuse name prompt for WiFi SSID
+            break;
+          case 6: // WiFi Password - enter text mode
+            wifiSetting_ = false;
+            promptName(false);  // Reuse name prompt for WiFi Password
+            break;
+          case 8: // Reset Progress
             resetConfirmCount_ = 0;
             mode_ = Mode::ConfirmReset;
             break;
@@ -783,14 +812,20 @@ void Ui::drawSettings(Canvas& c, const RadioInfo& ri) {
   uint16_t chargeCol = ri.isCharging ? col::good : col::dim;
   row(4, "Status", chargeStr, chargeCol);
   
+  // WiFi settings
+  std::string ssidStr = settings.wifiSsid.empty() ? "(not set)" : settings.wifiSsid;
+  row(5, "WiFi SSID", ssidStr, settings.wifiSsid.empty() ? col::dim : col::text);
+  std::string passStr = settings.wifiPassword.empty() ? "(not set)" : "********";
+  row(6, "WiFi Pass", passStr, settings.wifiPassword.empty() ? col::dim : col::text);
+  
 #ifdef FIRMWARE_VERSION
-  row(5, "Version", FIRMWARE_VERSION, col::text);
+  row(7, "Version", FIRMWARE_VERSION, col::text);
 #else
-  row(5, "Version", "unknown", col::dim);
+  row(7, "Version", "unknown", col::dim);
 #endif
   
   // Reset Progress option
-  row(6, "Reset Progress", "Confirm to reset", col::warn);
+  row(8, "Reset Progress", "Confirm to reset", col::warn);
   
   y += 3;
   c.text(8, y, "Up/Dn=Navigate Enter=Toggle Esc=Back", col::dim);
