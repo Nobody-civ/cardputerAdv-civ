@@ -72,10 +72,17 @@ void Ui::commitName() {
     // We're setting WiFi credentials
     if (settingsMenuIdx_ == 5) {
       settings.wifiSsid = nameBuf_.empty() ? n : nameBuf_;
-      toast(EventKind::Info, "WiFi SSID saved", 0);
+      settingsSaveReq_ = true;
+      // Now automatically prompt for password
+      settingsMenuIdx_ = 6;
+      wifiSetting_ = false;
+      nameBuf_.clear();
+      suggestion_.clear();
+      promptName(false);
+      return;
     } else {
       settings.wifiPassword = nameBuf_.empty() ? n : nameBuf_;
-      toast(EventKind::Info, "WiFi Password saved", 0);
+      toast(EventKind::Info, "WiFi settings saved", 0);
     }
     settingsSaveReq_ = true;
     mode_ = Mode::Normal; nameBuf_.clear();
@@ -98,19 +105,45 @@ void Ui::handleChar(char ch) {
     if (ok && codeBuf_.size() < 64) { codeBuf_ += static_cast<char>(ch >= 'a' && ch <= 'z' ? ch - 32 : ch); codeMsg_.clear(); }
     return;
   }
-  if (mode_ != Mode::Name || nameBuf_.size() >= kMaxNameLen) return;
-  bool ok = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '-' || ch == '\'' || ch == ' ';
-  if (!ok) return;
-  if (ch == ' ' && (nameBuf_.empty() || nameBuf_.back() == ' ')) return;
-  if (ch >= 'a' && ch <= 'z' && (nameBuf_.empty() || nameBuf_.back() == ' ')) ch = static_cast<char>(ch - 32);   // Capitalise words
-  nameBuf_ += ch;
+  if (mode_ != Mode::Name) return;
+  
+  // For WiFi settings, allow longer input and any printable character
+  bool isWifiSetting = (tab == 5 && (settingsMenuIdx_ == 5 || settingsMenuIdx_ == 6));
+  size_t wifiLimit = 63;
+  size_t nameLimit = kMaxNameLen;
+  
+  if (isWifiSetting) {
+    if (nameBuf_.size() >= wifiLimit) return;
+    // Allow any printable ASCII for WiFi SSID/password
+    if (ch >= ' ' && ch <= '~') {
+      nameBuf_ += ch;
+      return;
+    }
+  } else {
+    if (nameBuf_.size() >= nameLimit) return;
+    bool ok = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '-' || ch == '\'' || ch == ' ';
+    if (!ok) return;
+    if (ch == ' ' && (nameBuf_.empty() || nameBuf_.back() == ' ')) return;
+    if (ch >= 'a' && ch <= 'z' && (nameBuf_.empty() || nameBuf_.back() == ' ')) ch = static_cast<char>(ch - 32);   // Capitalise words
+    nameBuf_ += ch;
+  }
 }
 
 UiAction Ui::handleNameKey(Key k) {
+  // Check if we're in WiFi settings mode
+  bool isWifiSetting = (tab == 5 && (settingsMenuIdx_ == 5 || settingsMenuIdx_ == 6));
+  
   switch (k) {
     case Key::Enter: commitName(); break;
     case Key::Backspace: if (!nameBuf_.empty()) nameBuf_.pop_back(); break;
-    case Key::Tab: nameBuf_.clear(); newSuggestion(); break;
+    case Key::Tab:
+      if (isWifiSetting) {
+        // For WiFi settings, Tab just clears the input
+        nameBuf_.clear();
+      } else {
+        nameBuf_.clear(); newSuggestion();
+      }
+      break;
     case Key::Esc:
       if (nameMandatory_) commitName();                     // first start: Esc just takes the suggested name
       else { mode_ = Mode::Normal; nameBuf_.clear(); }
@@ -204,7 +237,7 @@ UiAction Ui::handleKey(Key k) {
     case Key::Down:
       if (tab == 1) peerSel_ = std::min(std::max(0, static_cast<int>(e_.dip.peers.size()) - 1), peerSel_ + 1);
       else if (tab == 2) logScroll_ = std::min(std::max(0, static_cast<int>(e_.log.events.size()) - 1), logScroll_ + 1);
-      else if (tab == 5) settingsMenuIdx_ = std::min(8, settingsMenuIdx_ + 1);
+      else if (tab == 5) settingsMenuIdx_ = std::min(7, settingsMenuIdx_ + 1);
       break;
     case Key::Enter:
       if (tab == 2) {
@@ -229,13 +262,10 @@ UiAction Ui::handleKey(Key k) {
             break;
           case 3: // Volume (use left/right to adjust)
             break;
-          case 5: // WiFi SSID - enter text mode
+          case 5: // Configure WiFi - prompt for SSID first, then password
+            settingsMenuIdx_ = 5;  // Reset to SSID step
             wifiSetting_ = true;
             promptName(false);  // Reuse name prompt for WiFi SSID
-            break;
-          case 6: // WiFi Password - enter text mode
-            wifiSetting_ = false;
-            promptName(false);  // Reuse name prompt for WiFi Password
             break;
           case 8: // Reset Progress
             resetConfirmCount_ = 0;
@@ -821,20 +851,18 @@ void Ui::drawSettings(Canvas& c, const RadioInfo& ri) {
   uint16_t chargeCol = ri.isCharging ? col::good : col::dim;
   row(4, "Status", chargeStr, chargeCol);
   
-  // WiFi settings
-  std::string ssidStr = settings.wifiSsid.empty() ? "(not set)" : settings.wifiSsid;
-  row(5, "WiFi SSID", ssidStr, settings.wifiSsid.empty() ? col::dim : col::text);
-  std::string passStr = settings.wifiPassword.empty() ? "(not set)" : "********";
-  row(6, "WiFi Pass", passStr, settings.wifiPassword.empty() ? col::dim : col::text);
+  // WiFi settings - single configure button
+  std::string wifiStr = settings.wifiSsid.empty() ? "(not configured)" : settings.wifiSsid;
+  row(5, "Configure WiFi", wifiStr, settings.wifiSsid.empty() ? col::dim : col::text);
   
 #ifdef FIRMWARE_VERSION
-  row(7, "Version", FIRMWARE_VERSION, col::text);
+  row(6, "Version", FIRMWARE_VERSION, col::text);
 #else
-  row(7, "Version", "unknown", col::dim);
+  row(6, "Version", "unknown", col::dim);
 #endif
   
   // Reset Progress option
-  row(8, "Reset Progress", "Confirm to reset", col::warn);
+  row(7, "Reset Progress", "Confirm to reset", col::warn);
   
   y += 3;
   c.text(8, y, "Up/Dn=Navigate Enter=Toggle Esc=Back", col::dim);

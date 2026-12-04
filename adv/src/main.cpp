@@ -507,6 +507,10 @@ void setup() {
   UiSettings wifiSettings;
   loadUiSettings(wifiSettings);
   
+  Serial.printf("Loaded WiFi settings - SSID: '%s', Password length: %d\n", 
+    wifiSettings.wifiSsid.empty() ? "(empty)" : wifiSettings.wifiSsid.c_str(),
+    (int)wifiSettings.wifiPassword.length());
+  
   // Connect to WiFi for NTP time sync (Cardputer Adv has no battery-backed RTC)
   Serial.println("=== WIFI CONNECTION ===");
   if (!wifiSettings.wifiSsid.empty()) {
@@ -723,8 +727,10 @@ void setup() {
   bool didCatchUp = false;
   std::string awaySummary;
   
-  // Use NTP time for catch-up
-  if (loaded && lastNtpTime && currentTime > lastNtpTime) {
+  // Use NTP time for catch-up (only if time is valid - after year 2001)
+  bool timeValid = (currentTime > 1000000000);
+  Serial.printf("Time valid: %d (currentTime=%lld)\n", timeValid, (long long)currentTime);
+  if (loaded && lastNtpTime && timeValid && currentTime > lastNtpTime) {
     // Calculate elapsed time in seconds (NTP time is already in seconds)
     uint32_t elapsed = (uint32_t)(currentTime - lastNtpTime);
     // Limit catch-up to avoid long delays on first boot after extended downtime
@@ -1107,10 +1113,12 @@ void loop() {
     
     // Try NVS first (works with M5 Launcher)
     bool saved = false;
+    time_t now = time(nullptr);
+    bool timeValid = (now > 1000000000);
     if (g_nvsOk) {
       saved = saveGameToNvs(saveData);
-      if (saved) {
-        saveClockToNvs((uint64_t)time(nullptr));
+      if (saved && timeValid) {
+        saveClockToNvs((uint64_t)now);
       }
     }
     
@@ -1118,8 +1126,10 @@ void loop() {
     if (g_fsOk) {
       bool fsSaved = g_eng->saveFile(kSavePath);
       if (fsSaved) {
-        writeU64(kClockPath, (uint64_t)time(nullptr));
-        saveClockToNvs((uint64_t)time(nullptr));
+        if (timeValid) {
+          writeU64(kClockPath, (uint64_t)now);
+          saveClockToNvs((uint64_t)now);
+        }
         if (!saved) {
           Serial.println("Game saved to filesystem successfully");
           saved = true;
@@ -1163,18 +1173,22 @@ void loop() {
     std::vector<uint8_t> saveData = g_eng->serialize();
     bool saved = false;
     
+    time_t now = time(nullptr);
+    bool timeValid = (now > 1000000000);
     if (g_nvsOk) {
       saved = saveGameToNvs(saveData);
-      if (saved) {
-        saveClockToNvs((uint64_t)time(nullptr));
+      if (saved && timeValid) {
+        saveClockToNvs((uint64_t)now);
       }
     }
     
     if (!saved && g_fsOk) {
       saved = g_eng->saveFile(kSavePath);
       if (saved) {
-        writeU64(kClockPath, (uint64_t)time(nullptr));
-        saveClockToNvs((uint64_t)time(nullptr));
+        if (timeValid) {
+          writeU64(kClockPath, (uint64_t)now);
+          saveClockToNvs((uint64_t)now);
+        }
         Serial.println("Game saved on quit to filesystem");
       } else {
         Serial.printf("Failed to save game on quit to %s\n", kSavePath);
@@ -1212,19 +1226,22 @@ void loop() {
     std::vector<uint8_t> saveData = g_eng->serialize();
     bool saved = false;
     
-    uint64_t ntpNow = (uint64_t)time(nullptr);
+    time_t ntpTime = time(nullptr);
+    bool timeValid = (ntpTime > 1000000000);
     if (g_nvsOk) {
       saved = saveGameToNvs(saveData);
-      if (saved) {
-        saveClockToNvs(ntpNow);
+      if (saved && timeValid) {
+        saveClockToNvs((uint64_t)ntpTime);
       }
     }
     
     if (!saved && g_fsOk) {
       saved = g_eng->saveFile(kSavePath);
       if (saved) {
-        writeU64(kClockPath, ntpNow);
-        saveClockToNvs(ntpNow);
+        if (timeValid) {
+          writeU64(kClockPath, (uint64_t)ntpTime);
+          saveClockToNvs((uint64_t)ntpTime);
+        }
         Serial.println("Auto-saved game to filesystem");
       } else {
         Serial.printf("Failed to auto-save game to %s\n", kSavePath);
